@@ -1,420 +1,498 @@
-# DALI2
+# Multi-Agent System for Emergency Handling and Human-Resource Dispatching in a Smart Hospital
 
-> Multi-Agent System Framework built on SWI-Prolog — DALI-compatible syntax, process-based agents
+A multi-agent system built on **[DALI2](DALI2_FRAMEWORK.md)** (SWI-Prolog + Redis) that simulates
+emergency dispatching in a hospital. Bedside sensors detect out-of-range vital signs; each ward builds a **Rapid Rescue
+Team (RRT)** from its own staff, and when the internal staff is not enough a hospital-wide
+coordinator brokers the **loan of personnel between wards**, to be returned once the emergency is
+over.
 
-DALI2 is the evolution of the [DALI](https://github.com/AAAI-DISIM-UnivAQ/DALI) multi-agent system framework, now running on SWI-Prolog with DALI-compatible syntax and a process-per-agent architecture.
+> **System goal (GAIA):** minimize the latency between the onset of an emergency and its being
+> taken in charge, without ever leaving a ward below its minimum operational staff.
 
-## Key Features
+The whole multi-agent system is **generated** from two configuration files and five templates:
+adding a ward or a patient is one line plus one command.
 
-- **Identical DALI syntax** — no prefix needed, same operators (`:>`, `:<`, `~/`, `</`, `?/`) and suffixes (`E`, `I`, `A`, `N`, `P`) as the original DALI
-- **Single-file multi-agent** — define all agents in one `.pl` file; `:- agent(name).` sets the context for subsequent rules
-- **Full DALI feature set** — reactive rules, internal events, goals, constraints, learning, ontologies, tell/told filtering (with body conditions), multi-events (with delta-t), and more
-- **Process-per-agent architecture** — each agent runs as a separate OS process
-- **Redis star topology** — agents communicate via Redis pub/sub (`LINDA` channel for messages, `LOGS` channel for monitoring)
-- **Integrated web UI** — dashboard, log viewer, message sender, agent inspector
-- **Docker-ready** — runs in a container with Redis, no local installation needed
-- **LAN-ready** — remote machines on the same network just point to the same Redis instance
-- **AI Oracle** — connect to any LLM via OpenRouter (GPT, Claude, Gemini, etc.)
-- **Extra features** — periodic tasks, condition monitors, helpers, blackboard
+---
 
-**Documentation:** [RULES.md](RULES.md) (language reference) · [EXAMPLES.md](EXAMPLES.md) (examples guide)
+## Documentation map
 
-## Prerequisites
+| Document | Content |
+|---|---|
+| **`README.md`** (this file) | Project overview, GAIA design (Roles, Event/Action tables, Acquaintance model), diagrams, configuration, design notes |
+| **`docs/GAIA.md`** | Full GAIA v2 analysis: Environmental model, **Organizational Rules**, **Interactions model** (protocol definitions), Agent model, Services model, model→code traceability |
+| **`docs/ANATOMIA.md`** | What the code does, step by step — file by file, agent by agent |
+| **`docs/USO.md`** | Generate / start / stop / monitor / troubleshoot |
+| **`DALI2_FRAMEWORK.md`** | The **DALI2 framework** this project runs on (not part of this project) |
+| **`RULES.md`** | DALI2 language reference (framework documentation) |
 
-### With Docker (recommended — no other install needed)
+---
 
-- **Docker Desktop** — [https://www.docker.com/products/docker-desktop](https://www.docker.com/products/docker-desktop)
+## 1. What the system does
 
-Docker Compose starts Redis automatically. No separate Redis install required.
+Five agent **types** cooperate; the running system is generated from the configuration:
 
-### Without Docker
+| Agent type | Role(s) played | Cardinality | Generated instances (default config) |
+|---|---|---|---|
+| `values_simulator` | VitalSignGenerator | 1 | `values_simulator` |
+| `health_sensor` | HealthMonitor | 1 per patient | `health_sensor_surgery_p5`, `health_sensor_surgery_p2`, `health_sensor_cardiology_p1` |
+| `ward` | **RRTManager + HRLender** | 1 per ward | `ward_cardiology`, `ward_surgery` |
+| `hr_coordinator` | HRBroker | 1 (singleton) | `hr_coordinator` |
+| `logger` | EventRecorder | 1 (singleton) | `logger` |
 
-- **SWI-Prolog** (≥ 9.0) — [https://www.swi-prolog.org/download/stable](https://www.swi-prolog.org/download/stable)
-- **Redis** (≥ 6.0) — [https://redis.io/downloads](https://redis.io/downloads)
-  - **Windows:** [https://github.com/tporadowski/redis/releases](https://github.com/tporadowski/redis/releases) or via WSL
-  - **macOS:** `brew install redis`
-  - **Linux:** `sudo apt install redis-server` or `sudo dnf install redis`
+The `ward` agent deliberately plays **two roles in tension**: as **RRTManager** it wants resources
+for its own patients, as **HRLender** it protects those same resources when asked to lend them.
+Documented in `docs/GAIA.md §3`.
 
-Redis **must** be running before starting DALI2. By default, DALI2 connects to `localhost:6379`. Override with environment variables `REDIS_HOST` and `REDIS_PORT`.
+### Emergency detection
 
-```sh
-# Start Redis (if installed locally)
-redis-server
+The `values_simulator` streams random vital signs; each `health_sensor` compares them against two
+thresholds and raises one of **two** emergency types:
 
-# Or run Redis via Docker (even if DALI2 itself runs without Docker)
-docker run -d --name dali2-redis -p 6379:6379 redis:7-alpine
+| Vital sign | Generated range | Threshold in code | Emergency type |
+|---|---|---|---|
+| Heart rate | 60 – 200 | `HR ≥ 180` | `high_hr` |
+| O₂ saturation | 84 – 93 | `SpO₂ < 89` | `low_o2` |
+
+> A sensor keeps re-alarming (at-least-once) until the ward answers with
+> `taking_charge_emergency`, and resumes monitoring only after `emergency_handled`. This
+> de-duplication is the ward's responsibility (`\+ believes(urgency(_,_,P))`).
+
+### End-to-end life cycle of an emergency
+
+```
+values_simulator ── new_hr / new_oo ──▶ health_sensor
+   health_sensor (value beyond threshold) ── alarm(Type, Ward, Patient) ──▶ ward
+      ward: def_urgency → assign_rrt
+         ├─ enough internal staff ─▶ load_rrt → taking_charge_emergency → timer → end_emergency
+         └─ not enough ─▶ waiting_hr → human_resource_request ──▶ hr_coordinator
+               hr_coordinator asks the other wards, one at a time:
+                  ├─ a ward can lend ─▶ human_resource_lending ─▶ human_resource_reply ─▶ ward assigns RRT
+                  └─ a ward cannot   ─▶ human_resource_refuse   ─▶ hr_coordinator advances immediately
+               … emergency handled ─▶ human_resource_restitution ─▶ human_resource_restore_ward
+                  (lender's staff restored — invariant: every ward returns to its full équipe)
+   Every transition is reported to the logger.
 ```
 
-## Quick Start
+---
 
-### With Docker (recommended)
+## 2. GAIA design
+
+### 2.1 Roles
+
+| Role | Main responsibility |
+|---|---|
+| **HealthMonitor** (`health_sensor`) | Detect out-of-range vital signs and alarm the ward; suppress duplicate alarms while taken in charge. |
+| **RRTManager** (`ward`) | Build the Rapid Rescue Team for the ward's own patients; obtain external staff via the broker when the internal staff is insufficient. |
+| **HRLender** (`ward`) | Evaluate loan requests from other wards and, when compatible with its own operations, lend staff and get it back at closure. |
+| **HRBroker** (`hr_coordinator`) | Mediate every inter-ward loan; wards never talk to each other directly. |
+| **EventRecorder** (`logger`) | Record every relevant event. |
+
+Full role schemas (permissions, liveness, safety responsibilities) in `docs/GAIA.md §6`.
+
+### 2.2 Event Table
+
+#### health_sensor
+| Event | Type | Source |
+|---|---|---|
+| `new_hr(Patient, Value)` / `new_oo(Patient, Value)` | external | values_simulator |
+| `taking_charge_emergency` | external | ward |
+| `emergency_handled` | external | ward |
+
+> Ward, patient and thresholds are injected as beliefs by the generator: the sensor has no
+> configuration phase of its own.
+
+#### ward
+| Event | Type | Source |
+|---|---|---|
+| `alarm(Type, Ward, Patient)` | external | health_sensor |
+| `human_resource_request(Nurses,N,Doctors,D,Resuscitators,R,Rec_Ward,Patient)` | external | hr_coordinator |
+| `human_resource_reply(N,D,R,Receiver_Ward,Sender_Ward,Patient)` | external | hr_coordinator |
+| `human_resource_restore_ward(N,D,R)` | external | hr_coordinator |
+| `shutdown` | external | — |
+| `assign_rrt`, `taking_charge_emergency`, `tick` | internal | ward |
+
+#### hr_coordinator
+| Event | Type | Source |
+|---|---|---|
+| `human_resource_request(Nurses,N,Doctors,D,Resuscitators,R,From,Patient)` | external | ward |
+| `human_resource_lending(Patient,Receiver_Ward,Sender_Ward)` | external | ward |
+| `human_resource_refuse(Rec_Ward,Patient,Send_Ward)` | external | ward |
+| `human_resource_restitution(N,D,R,Patient,Receiver_Ward,Sender_Ward)` | external | ward |
+| `stop_send_req(Ward,Patient)` | external | ward |
+| `send_req_to_wards`, `sending_tick`, `timeout_tick` | internal | hr_coordinator |
+
+#### values_simulator
+| Event | Type | Source |
+|---|---|---|
+| `send_random_hr`, `send_random_oo` | internal | values_simulator |
+
+#### logger
+| Event | Type | Source |
+|---|---|---|
+| `log_event(Type, Source, Data)` | external | ward, hr_coordinator |
+
+### 2.3 Action Table
+
+#### ward
+| Action / Rule | Description |
+|---|---|
+| `def_urgencyA(TP,WR,PT)` | Register a new open emergency (`urgency/3`) |
+| `assign_rrtI` | Build the RRT; if internal staff is insufficient, request external HR |
+| `helper(checkRRT(RRT,Equipe,Needy))` | Compute the staff deficit for the RRT |
+| `helper(load_rrt(...))` | Subtract the RRT from the available équipe |
+| `helper(add_external_equipe(List))` | Add borrowed staff to the équipe |
+| `taking_charge_emergencyI` | Notify the sensor and start the emergency timer |
+| `tickI` | Decrement the emergency timer; trigger closure at zero |
+| `end_emergencyA(Patient)` | Release the RRT, notify sensor/logger, restitute borrowed staff if any |
+| `human_resource_requestE` | As lender: lend if possible, **otherwise reply with an explicit refuse** |
+
+#### hr_coordinator
+| Action / Rule | Description |
+|---|---|
+| `helper(send_req(Requests,From,Patient))` | Start forwarding a request to the wards |
+| `send_req_to_wardsI` | Forward the request to one ward at a time |
+| `human_resource_refuseE` | On refuse: cancel that ward's pending timer and advance immediately (no timeout wait) |
+| `human_resource_lendingE` | On lending: **remove the served entry** from `hr_requests` and forward the reply |
+| `human_resource_restitutionE` | Forward the restitution to the lender, cleaning only that `(ward,patient)` entry |
+| `stop_send_reqE(Ward,Patient)` | Cancel the pending request for that specific `(ward,patient)` |
+
+### 2.4 Acquaintance Model
+
+```
+values_simulator ──▶ health_sensor ◀──▶ ward ──▶ hr_coordinator ──▶ ward
+                                         │             │             │
+                                         └─────────────┴─────────────┴──▶ logger
+```
+
+There is **no `ward → ward` edge**: all inter-ward communication is mediated by the broker
+(decoupling, at the cost of latency). Details in `docs/GAIA.md §7.3`.
+
+### 2.5 Organizational Rules (summary)
+
+Full table with status in `docs/GAIA.md §4`.
+
+| ID | Rule | Status |
+|---|---|---|
+| **OR-S1** | Staff conservation: every ward returns to its full équipe after each restitution | ✅ verified on the log |
+| **OR-S2** | Guaranteed restitution of borrowed staff by emergency closure | ✅ |
+| **OR-S3** | At most one RRT per patient | ✅ |
+| **OR-S4** | Lender keeps a minimum safety reserve | ❌ not implemented (extension E3) |
+| **OR-S5** | Non-starvation: a waiting patient is not overtaken | ❌ open (extension E1) |
+| **OR-L1** | Coverage: every emergency is eventually taken in charge | ⚠️ probabilistic |
+| **OR-L2** | Every loan request ends in a loan **or an explicit refuse** | ✅ verified at runtime |
+| **OR-L3** | Observability: every relevant transition is logged | ✅ |
+| **OR-L4** | Latency minimization | ⚠️ measured externally (`scripts/compare_metrics.py`) |
+
+### 2.6 Interaction protocols
+
+`MonitorVitals`, `EmergencyAlarm`, `TakeInCharge`, `EmergencyClosure`, `HRRequest`, `HRProposal`,
+`HRLending`, **`HRRefuse`**, `HRRestitution`, `CancelRequest`, `LogEvent`. Each is fully specified
+(purpose / initiator / responder / inputs / outputs / processing) in `docs/GAIA.md §5`.
+
+> **`HRProposal` is sequential**: the broker asks the wards one at a time (3-tick window each).
+> On a refuse it advances immediately instead of waiting for the timeout. This is the main latency
+> source and the target of the proposed **Contract Net** extension (E2).
+
+---
+
+## 3. Diagrams
+
+```mermaid
+classDiagram
+    class health_sensor {
+        +believes my_ward
+        +believes my_patient
+        +believes alarm_to
+        +believes trashold_hr = 180
+        +believes trashold_o = 89
+        +believes patient_taken_in_charge
+        +new_hrE(Patient, HR)
+        +new_ooE(Patient, OO)
+        +taking_charge_emergencyE()
+        +emergency_handledE()
+    }
+
+    class ward {
+        +believes my_ward
+        +believes my_name
+        +believes ward_equipe
+        +believes rrt_format
+        +believes urgency
+        +believes rrt_assigned
+        +believes waiting_hr
+        +believes external_hr_request
+        +believes emergency_timer
+        +believes to_restore
+        +believes lended_hr
+        +alarmE(TP, WR, PT)
+        +def_urgencyA(TP, WR, PT)
+        +assign_rrtI()
+        +taking_charge_emergencyI()
+        +tickI()
+        +end_emergencyA(Patient)
+        +human_resource_requestE(...)
+        +human_resource_replyE(...)
+        +human_resource_restore_wardE(N, D, R)
+        +helper checkRRT() load_rrt() map_diff() map_sum()
+    }
+
+    class hr_coordinator {
+        +believes known_wards
+        +believes hr_requests
+        +believes to_send
+        +believes pending_req_timer
+        +believes emergency_timer
+        +believes sended_req
+        +human_resource_requestE(...)
+        +send_req_to_wardsI()
+        +sending_tickI()
+        +timeout_tickI()
+        +human_resource_lendingE(Patient, Receiver, Sender)
+        +human_resource_refuseE(Rec_Ward, Patient, Send_Ward)
+        +human_resource_restitutionE(...)
+        +stop_send_reqE(Receiver_Ward, Patient)
+        +helper send_req() select_needy() get_value()
+    }
+
+    class values_simulator {
+        +believes sim_hr_target
+        +believes sim_oo_target
+        +send_random_hrI()
+        +send_random_ooI()
+        +helper random_hr(HR)
+        +helper random_oo(OO)
+    }
+
+    class logger {
+        +log_eventE(Type, Source, Data)
+    }
+
+    class Message {
+        <<enumeration>>
+        alarm(Type, Ward, Patient)
+        new_hr(Patient, HR)
+        new_oo(Patient, OO)
+        human_resource_request(Role1, N, Role2, D, Role3, R, From, Patient)
+        human_resource_reply(N, D, R, Receiver, Sender, Patient)
+        human_resource_lending(Patient, Receiver, Sender)
+        human_resource_refuse(Rec_Ward, Patient, Send_Ward)
+        human_resource_restitution(N, D, R, Patient, Receiver, Sender)
+        human_resource_restore_ward(N, D, R)
+        stop_send_req(Ward, Patient)
+        taking_charge_emergency
+        emergency_handled
+        log_event(Type, Source, Data)
+    }
+
+    class DataRecord {
+        <<record>>
+        reparto(Name, StaffList)
+        patient(Name, Ward)
+    }
+
+    class generate_py {
+        <<generator>>
+        +parse_config()
+        +expand(template, placeholders)
+        +emergency_hospital.pl
+    }
+
+    health_sensor --> Message : sends/receives
+    hr_coordinator --> Message : sends/receives
+    logger --> Message : receives
+    values_simulator --> Message : sends
+    ward --> Message : sends/receives
+
+    generate_py --> DataRecord : reads reparti + pazienti
+    generate_py --> ward : generates 1 per ward
+    generate_py --> health_sensor : generates 1 per patient
+    generate_py --> hr_coordinator : injects known_wards
+    generate_py --> values_simulator : injects targets
+```
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant health_sensor
+    participant ward
+    participant wardLender
+    participant hr_coordinator
+    participant logger
+
+    %% Detection
+    health_sensor->>ward: alarm(Type, Ward, Patient)
+    ward->>logger: log_event(def_urgency, W, [...])
+
+    %% Resource assessment
+    alt insufficient internal staff
+        ward->>hr_coordinator: human_resource_request(N,D,R, Me, Patient)
+        hr_coordinator->>logger: log_event(human_resource_request, ...)
+        loop one ward at a time
+            hr_coordinator-->>wardLender: human_resource_request(N,D,R, From, Patient)
+            alt lender can help
+                wardLender-->>hr_coordinator: human_resource_lending(Patient, Rec_Ward, Send_Ward)
+                Note right of hr_coordinator: entry removed from hr_requests AT LENDING
+                hr_coordinator-->>ward: human_resource_reply(N,D,R, Receiver, Sender, Patient)
+            else lender cannot help
+                wardLender-->>hr_coordinator: human_resource_refuse(Rec_Ward, Patient, Send_Ward)
+                Note right of hr_coordinator: cancel pending timer, advance immediately
+            end
+        end
+    end
+
+    %% Local response
+    ward->>ward: assign_rrt / load_rrt
+    ward->>health_sensor: taking_charge_emergency
+    Note right of health_sensor: stops repeated alarms
+    ward->>logger: log_event(taking_charge_emergency, ...)
+
+    %% Resolution
+    ward->>hr_coordinator: stop_send_req(My_name, Patient)
+    ward->>health_sensor: emergency_handled
+    ward->>logger: log_event(emergency_handled, ...)
+
+    alt borrowed staff was used
+        ward->>hr_coordinator: human_resource_restitution(N,D,R,Patient,Receiver,Sender)
+        hr_coordinator-->>wardLender: human_resource_restore_ward(N,D,R)
+        wardLender->>logger: log_event(human_resource_restore_ward, ...)
+    end
+```
+
+---
+
+## 4. Configuration and the generator
+
+The system dimension is defined by **two files**, read by the **generator** (not by the agents):
+
+- **`config/reparti`** — `reparto(Ward, [Nurses, Doctors, Resuscitators]).`
+  ```prolog
+  reparto(cardiology, [4, 2, 2]).
+  reparto(surgery,    [2, 1, 1]).
+  ```
+- **`config/pazienti`** — `patient(Patient, Ward).`
+  ```prolog
+  patient(p5, surgery).
+  patient(p2, surgery).
+  patient(p1, cardiology).
+  ```
+
+The RRT is fixed at `['Nurses'-2, 'Doctors'-1, 'Resuscitators'-1]` for every emergency.
+
+### Templates → generator → single file
+
+```
+config/reparti  ─┐
+config/pazienti ─┼─►  generate.py  ──►  examples/emergency_hospital.pl
+templates/*.pl       ─┘                       (all 8 agents, one file)
+```
+
+| Template | Placeholders |
+|---|---|
+| `templates/ward.template.pl` | `{{AGENT_NAME}}`, `{{WARD}}`, `{{EQUIPE}}` |
+| `templates/health_sensor.template.pl` | `{{AGENT_NAME}}`, `{{WARD}}`, `{{PATIENT}}` |
+| `templates/hr_coordinator.block.pl` | `{{WARDS}}` |
+| `templates/values_simulator.template.pl` | `{{TARGETS}}` |
+| `templates/logger.block.pl` | — (fixed block) |
+
+**Adding a ward or a patient is one line plus one command** — no instance files, no runtime name
+parsing. `generate.py` contains **no DALI logic**: it only parses, substitutes and concatenates, and
+is deterministic (same input → byte-identical output). To change agent behaviour you edit the
+**template**, never the generated file.
+
+---
+
+## 5. Running the system
 
 ```sh
-# Default (agriculture example, no AI)
-docker compose up --build
-
-# Choose agent file (Linux/macOS)
-AGENT_FILE=examples/emergency.pl docker compose up --build
+python generate.py                                                  # generate the agents file
 
 # PowerShell
-$env:AGENT_FILE="examples/emergency.pl"; docker compose up --build
-
-# With OpenRouter API key (Linux/macOS)
-OPENROUTER_API_KEY=sk-or-... docker compose up --build
-
-# PowerShell
-$env:OPENROUTER_API_KEY="sk-or-..."; docker compose up --build
+$env:AGENT_FILE="examples/emergency_hospital.pl"; docker compose up --build
+# bash
+AGENT_FILE=examples/emergency_hospital.pl docker compose up --build
 ```
 
-Open [http://localhost:8080](http://localhost:8080) in your browser.
+Web UI: <http://localhost:8080> — dashboard, log viewer, message sender, agent inspector.
+Stop with `docker compose down`. Full details in `docs/USO.md`.
 
-### Deployment Modes
+---
 
-DALI2 uses a **Redis star topology** for all communication. Every agent process connects to the same Redis instance. Messages are routed by agent name through the `LINDA` pub/sub channel — regardless of which terminal or machine the agent runs on. No code changes needed between modes.
+## 6. Design notes and known limitations
 
-```
-┌──────────────────────────────────────────┐
-│              REDIS SERVER                │
-│   LINDA channel │ LOGS channel │ BB SET  │
-└──────┬─────────────┬─────────────┬───────┘
-       │             │             │
-  ┌────┴────┐  ┌─────┴────┐  ┌─────┴───┐
-  │ Node A  │  │  Node B  │  │ Node C  │
-  │ agent_1 │  │ agent_3  │  │ agent_5 │
-  │ agent_2 │  │ agent_4  │  │ agent_6 │
-  └─────────┘  └──────────┘  └─────────┘
-```
+**State is held as beliefs.** Because `assert_belief` appends without deduplicating, every belief
+that represents a **single mutable structure** (`ward_equipe`, `external_hr_request`, `lended_hr`,
+`hr_requests`) is always written as `retract_belief` immediately followed by `assert_belief`.
+Skipping the retract would leave two beliefs, and `believes/1` would return the stale one — a
+silent corruption. Set-like beliefs (`urgency/3`, `emergency_timer/2`, `to_send/3`) are exempt:
+multiple instances are intended there.
 
-#### Mode A: All-in-one (single terminal)
+**Helpers must be wrapped.** Pure utility predicates are declared as `helper(Head) :- Body` and
+invoked as `helper(...)`, recursion included: bare Prolog clauses are not picked up by the loader.
 
-One Redis, one server, all agents. Simplest setup.
+### Known limitations
+
+- **Internal events fire once per cycle.** The engine resolves each internal event's guard to its
+  first solution, so RRT allocation and timer decrements are **serial** under concurrent
+  emergencies in the same ward (timers advance round-robin). No leak, freeze or starvation: it is
+  a throughput limit, not a correctness one. Discussed in `docs/GAIA.md §10`.
+- **The logger is minimal**: it records events but does not produce a formatted, human-readable
+  diary file.
+- **Log timestamps have 1-second granularity**, so internal latency sits at the resolution floor
+  and improvements there would not be measurable with this instrument.
+
+## 7. Verification and metrics
+
+The system is asynchronous and non-deterministic: verification is **observational on the log**.
 
 ```sh
-# Docker (recommended) — Redis is started automatically
-docker compose up --build
-
-# Without Docker — start Redis first (see Prerequisites), then:
-swipl -l src/server.pl -g main -- 8080 examples/agriculture.pl
+python scripts/compare_metrics.py baseline_dali2.log                  # one log
+python scripts/compare_metrics.py baseline_dali2.log new_run.log      # side-by-side
 ```
 
-#### Mode B: Multi-terminal (same machine)
+Reference run — `baseline_dali2.log`, 12.4 minutes, default configuration:
 
-Multiple server instances share one Redis. Each starts a subset of agents with `--agents`.
+```
+  emergencies opened / closed  67 / 67
+  (a) latency INTERNAL         0.0s mean  (n=64)     [at the 1s resolution floor]
+  (a) latency with LOAN        3.0s mean  (n=3)
+  (c) completed loan cycles    3  (lended=3, restit=3)
+  (b) conservation OR-S1       OK
+  (d) stuck in waiting_hr      0
+  (e) emergency mix            high_hr=22 (31%)  low_o2=48 (69%)
+```
+
+> Loan cases complete in **~3 s**, thanks to the 1-second cycle and the explicit refuse that
+> avoids timeout waits. With only two wards, sequential forwarding costs little: demonstrating the
+> value of the proposed Contract Net extension requires 4+ wards, where sequential forwarding
+> degrades linearly and a broadcast does not.
+
+---
+
+## 8. Installation
+
+No local SWI-Prolog or Redis installation is needed — Docker Compose starts everything.
 
 ```sh
-# Step 1: Start Redis (if not already running)
-docker run -d --name dali2-redis -p 6379:6379 redis:7-alpine
+git clone <YOUR_NEW_REPO_URL>
+cd <repo>
 
-# Step 2: Terminal 1 — sensors node (port 8081)
-swipl -l src/server.pl -g main -- 8081 examples/agriculture.pl \
-  --name sensors --agents soil_sensor,weather_monitor,logger
-
-# Step 3: Terminal 2 — advisors node (port 8082)
-swipl -l src/server.pl -g main -- 8082 examples/agriculture.pl \
-  --name advisors --agents crop_advisor,irrigation_controller,farmer_agent
+python generate.py
+AGENT_FILE=examples/emergency_hospital.pl docker compose up --build
 ```
 
-Both nodes connect to `localhost:6379` by default. Agents on different nodes communicate through Redis automatically.
-
-> **PowerShell:** same commands, just replace `\` with `` ` `` for line continuation.
-
-#### Mode C: Multi-machine
-
-Same as Mode B, but Redis runs on a chosen machine. All nodes point `REDIS_HOST` to that machine.
-
-```sh
-# Machine X (192.168.1.10): Start Redis
-docker run -d -p 6379:6379 redis:7-alpine
-
-# Machine Y: Start sensors node
-REDIS_HOST=192.168.1.10 swipl -l src/server.pl -g main -- 8081 \
-  examples/agriculture.pl --name sensors \
-  --agents soil_sensor,weather_monitor,logger
-
-# Machine Z: Start advisors node
-REDIS_HOST=192.168.1.10 swipl -l src/server.pl -g main -- 8082 \
-  examples/agriculture.pl --name advisors \
-  --agents crop_advisor,irrigation_controller,farmer_agent
-```
-
-> **PowerShell:**
-> ```powershell
-> $env:REDIS_HOST="192.168.1.10"; swipl -l src/server.pl -g main -- 8081 `
->   examples/agriculture.pl --name sensors --agents soil_sensor,weather_monitor,logger
-> ```
-
-#### Pre-configured distributed example (Docker Compose)
-
-A ready-made two-node example with shared Redis:
-
-```sh
-docker compose -f docker-compose.distributed.yml up --build
-```
-
-This starts a shared Redis, `sensors` on port 8081, and `responders` on port 8082 — all connected automatically.
-
-#### Testing the distributed setup
-
-Send a soil reading to the sensor:
-
-```sh
-# Linux/macOS
-curl -X POST http://localhost:8081/api/send \
-  -H "Content-Type: application/json" \
-  -d '{"to":"soil_sensor","content":"read_soil(25, 6.5, north_field)"}'
-
-# PowerShell
-curl.exe -X POST http://localhost:8081/api/send -H "Content-Type: application/json" `
-  -d '{\"to\":\"soil_sensor\",\"content\":\"read_soil(25, 6.5, north_field)\"}'
-```
-
-Expected chain of events across nodes:
-
-1. **soil_sensor** (Node A) receives `read_soil`, sends `soil_report` → **crop_advisor** (Node B) via Redis
-2. **crop_advisor** (Node B) detects low moisture, sends `irrigate` → **irrigation_controller** (Node B)
-3. **irrigation_controller** (Node B) activates irrigation, sends `log_event` → **logger** (Node A) via Redis
-4. **logger** (Node A) logs events from both local and remote agents
-
-Open the web UI on either node to see the **Cluster** panel showing all agents across all nodes.
-
-#### Cleanup
-
-```sh
-# Docker Compose
-docker compose down
-docker compose -f docker-compose.distributed.yml down
-
-# Standalone Redis
-docker stop dali2-redis && docker rm dali2-redis
-```
-
-> **Tip:** The `--init` flag and `init: true` in docker-compose files ensure CTRL+C stops containers cleanly.
-
-### Windows
-
-Run `run.bat` — choose single or distributed mode interactively:
-
-```sh
-run.bat
-```
-
-## Agent Language
-
-Agents are defined in a single `.pl` file using **identical DALI syntax** — no prefix needed. Each `:- agent(name).` directive sets the context for subsequent rules.
-
-See **[RULES.md](RULES.md)** for the complete reference and **[EXAMPLES.md](EXAMPLES.md)** for walkthroughs.
-
-```prolog
-:- agent(my_agent, [cycle(1)]).
-
-%% External event (E suffix + :> operator) — identical to DALI
-alarmE(Type, Location) :>
-    log("Alarm: ~w at ~w", [Type, Location]),
-    assert_belief(active(Type, Location)),
-    messageA(responder, send_message(dispatch(Type, Location), my_agent)).
-
-%% Internal event (I suffix + :> operator + internal_event/5)
-check_statusI :>
-    believes(active(Type, Location)),
-    log("Still active: ~w at ~w", [Type, Location]).
-internal_event(check_status, 5, forever, true, forever).
-
-%% Condition-action rule (:< operator)
-believes(active(_, _)) :<
-    log("Alert condition activated!"),
-    send(logger, log_event(alert_active, my_agent)).
-
-%% Export past (~/ operator)
-send(logger, report(Type, Loc)) ~/
-    alarm(Type, Loc), response(Loc).
-
-%% Told rules (DALI communication.con style)
-told(_, alarm(_,_), 100) :- true.
-told(_, status(_), 50) :- true.
-
-%% Past event lifetime
-past_event(alarm(_,_), 60).
-remember_event(alarm(_,_), 3600).
-
-%% Obtain goal
-obt_goal(believes(all_clear)) :-
-    send(coordinator, check_status_request).
-
-%% Action definition (A suffix)
-dispatchA(Type, Location) :-
-    log("Dispatching for ~w at ~w", [Type, Location]).
-
-%% Initial beliefs
-believes(status(idle)).
-```
-
-**Additional features:** `every` (periodic), `when` (condition monitor), `helper` (utility predicates), `on_proposal` (action proposals), `learn_from` (learning), `ontology`/`ontology_file`, `ask_ai` (AI Oracle), `bb_read`/`bb_write`/`bb_remove` (blackboard).
-
-## Architecture: Redis Star Topology
-
-Each agent runs as a **separate OS process**. All agents communicate through **Redis** in a star topology:
-
-```
-                    ┌─────────────┐
-                    │    Redis    │
-                    │  ┌───────┐  │
-                    │  │ LINDA │  │  ← pub/sub channel for messages
-                    │  │ LOGS  │  │  ← pub/sub channel for monitoring
-                    │  │  BB   │  │  ← SET for shared blackboard
-                    │  └───────┘  │
-                    └──────┬──────┘
-              ┌────────────┼────────────┐
-              ↕            ↕            ↕
-        ┌──────────┐ ┌──────────┐ ┌──────────┐
-        │ Agent 1  │ │ Agent 2  │ │ Agent N  │
-        │ (swipl)  │ │ (swipl)  │ │ (swipl)  │
-        └──────────┘ └──────────┘ └──────────┘
-
-        ┌──────────────────────────────────────┐
-        │         Master Server (:8080)        │
-        │  Web UI · REST API · Cluster         │
-        └──────────────────────────────────────┘
-```
-
-**LINDA channel** — all agents subscribe. Messages published as `TO:CONTENT:FROM` where `TO` is the destination agent (`*` for broadcast), `CONTENT` is the serialized Prolog term, `FROM` is the sender.
-
-**LOGS channel** — agents publish log entries for external monitoring. No subscription needed.
-
-**BB (Redis SET)** — shared blackboard replacing DALI's Linda tuple space. Agents read/write tuples via `bb_read`/`bb_write`/`bb_remove`.
-
-**LAN support** — remote machines on the same network just point to the same Redis instance via `REDIS_HOST` environment variable.
-
-## AI Oracle (via OpenRouter)
-
-DALI2 can connect to any LLM through [OpenRouter](https://openrouter.ai/). Agents send context and receive a Prolog fact back.
-
-### Configuration
-
-- **Environment variable**: Set `OPENROUTER_API_KEY` when starting the Docker container
-- **Web UI**: Enter the key in the "AI Oracle" panel at runtime
-- **API**: `POST /api/ai/key` with `{"key": "sk-or-..."}`
-
-The API key is **optional** — if not set, `ai_available` fails and `ask_ai` returns `suggestion(no_ai_available)`.
-
-### Usage in agents
-
-```prolog
-:- agent(my_agent, [cycle(2)]).
-
-analyzeE(Data) :>
-    ( ai_available ->
-        ask_ai(analyze_situation(Data), Advice),
-        log("AI says: ~w", [Advice]),
-        send(coordinator, ai_recommendation(Advice))
-    ;
-        log("AI not available, using default logic")
-    ).
-```
-
-### Supported models
-
-The web UI model selector shows both **free** and **paid** models. Free models are marked with `(free)`.
-
-**Free models (no credit required):**
-`google/gemini-2.0-flash-exp:free` (default), `meta-llama/llama-3.3-70b-instruct:free`, `qwen/qwen-2.5-72b-instruct:free`, `deepseek/deepseek-chat-v3-0324:free`, and others.
-
-**Paid models:**
-`openai/gpt-4o-mini`, `openai/gpt-4o`, `anthropic/claude-sonnet-4`, `google/gemini-2.5-pro-preview`, and [any model on OpenRouter](https://openrouter.ai/models).
-
-Change via web UI or `POST /api/ai/model`.
-
-## Web UI
-
-The web interface at `http://localhost:8080` provides:
-
-- **Agent list** — shows local and remote agents with running/stopped status
-- **Event log** — real-time log with filtering by agent
-- **Send events** — inject events into any agent from the browser
-- **Agent details** — beliefs, past events, start/stop controls
-- **Blackboard viewer** — current shared blackboard state
-- **Source editor** — edit and hot-reload agent definitions (double-click the DALI2 logo)
-- **Cluster panel** — view all agents across all nodes in the Redis cluster
-- **AI Oracle panel** — configure API key, model, and test AI queries
-
-## REST API
-
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| GET | `/api/status` | System status |
-| GET | `/api/agents` | List agents with status |
-| GET | `/api/logs?agent=X&since=T` | Get log entries |
-| POST | `/api/send` | Send event `{"to":"agent","content":"event(args)"}` |
-| POST | `/api/inject` | Inject event `{"agent":"name","event":"event(args)"}` |
-| POST | `/api/start` | Start agent `{"agent":"name"}` |
-| POST | `/api/stop` | Stop agent `{"agent":"name"}` |
-| POST | `/api/reload` | Reload agent file `{"file":"path"}` |
-| GET | `/api/beliefs?agent=X` | Get agent beliefs |
-| GET | `/api/past?agent=X` | Get past events |
-| GET | `/api/learned?agent=X` | Get learned patterns |
-| GET | `/api/goals?agent=X` | Get goal statuses |
-| GET | `/api/blackboard` | View blackboard tuples |
-| GET | `/api/source` | Get agent file source |
-| POST | `/api/save` | Save agent file `{"content":"..."}` |
-| GET | `/api/ai/status` | AI oracle status (enabled, model) |
-| POST | `/api/ai/key` | Set OpenRouter API key `{"key":"sk-or-..."}` |
-| POST | `/api/ai/model` | Set AI model `{"model":"gpt-4o"}` |
-| POST | `/api/ai/ask` | Query AI `{"context":"..."}` |
-| GET | `/api/cluster` | List all agents in the Redis cluster, grouped by node |
-
-## Comparison with DALI
-
-| Aspect | DALI (SICStus) | DALI2 (SWI-Prolog) |
-|--------|----------------|---------------------|
-| Source files | ~20 | 8 |
-| Agent definition | Multiple files (instances + type files) | Single `.pl` file (multi-agent) |
-| Process model | Separate process per agent + Linda server | **Separate OS process per agent** + Redis pub/sub |
-| Communication | TCP sockets (Linda) | Redis star topology (pub/sub) |
-| Tokenizer | Complex (tokefun + togli_var + metti_var) | None (direct parsing with DALI operators) |
-| UI | Separate Python project (dalia) | Integrated web UI |
-| AI integration | External Python TCP service | Built-in (OpenRouter API) |
-| Docker setup | Complex (SICStus install) | Simple (swipl base image) |
-| Event syntax | `eventE(X) :> body.` | `eventE(X) :> body.` (identical!) |
-| Message sending | `messageA(dest, send_message(ev(X), Me))` | Same, or `send(dest, ev(X))` |
-| Internal events | `eventI :> body.` + `internal_event/5` | `eventI :> body.` + `internal_event/5` (identical!) |
-| Tell/told | `told(_, pattern, pri) :- true.` | `told(_, pattern, pri) :- true.` (identical!) |
-| FIPA messages | `confirm`/`disconfirm`/`propose`/`query_ref` | `send(to, confirm(fact))` — full FIPA-ACL |
-| Action definition | `actionA(X) :- body.` | `actionA(X) :- body.` (identical!) |
-| Action proposal | `propose(A,C,Ag)` + `call_propose` | `on_proposal(action) :- body.` |
-| Past lifetime | `past_event(ev, 60).` | `past_event(ev, 60).` (identical!) |
-| Remember | `remember_event_mod(ev, number(5), last).` | `remember_event_mod(ev, number(5), last).` (identical!) |
-| Export past (~/) | `head ~/ past1, past2.` | `head ~/ past1, past2.` (identical!) |
-| Export past (</) | `head </ past1, past2.` | `head </ past1, past2.` (identical!) |
-| Export past (?/) | `head ?/ past1, past2.` | `head ?/ past1, past2.` (identical!) |
-| Residue goals | `tenta_residuo(goal)` | `tenta_residuo(goal)` or `achieve(goal)` |
-| Condition-action | `cond :< action.` | `cond :< action.` (identical!) |
-| Present events | `condN :- body.` | `condN :- body.` (identical!) |
-| Multi-events | `ev1E, ev2E :> body.` | `ev1E, ev2E :> body.` (identical!) |
-| Constraints | `:~ constraint.` | `:~ constraint.` (identical!) |
-| Ontologies | `meta/3` + OWL files | `ontology(same_as(a,b)).` + `ontology_file` |
-| Learning | `learning.pl` + constraints | `learn_from(event, outcome) :- body.` |
-| Goals | `obt_goal(goal) :- plan.` | `obt_goal(goal) :- plan.` (identical!) |
-| Periodic tasks | — | `every(seconds, goal).` |
-| Condition monitors | — | `when(condition) :- body.` |
-| Helpers | — | `helper(head) :- body.` |
-| AI Oracle | — | `ask_ai(context, result)` |
-| Blackboard | Linda (TCP) | `bb_read`/`bb_write`/`bb_remove` (Redis) |
-
-## License
-
-Apache License 2.0
-
-## References
-
-To cite our work, please use this information:
-
-> AAAI-DISIM-UnivAQ. (2026). *AAAI-DISIM-UnivAQ/DALI2*. Zenodo. https://doi.org/10.5281/zenodo.19858727
-
-```bibtex
-@software{dali2zenodo,
-  author       = {AAAI-DISIM-UnivAQ},
-  title        = {{AAAI-DISIM-UnivAQ/DALI2}},
-  year         = {2026},
-  publisher    = {Zenodo},
-  doi          = {10.5281/zenodo.19858727},
-  url          = {https://doi.org/10.5281/zenodo.19858727}
-}
+Requirements: **Docker Desktop** and **Python 3.8+** (for the generator and the metrics script).
+See the framework's [`DALI2_FRAMEWORK.md`](DALI2_FRAMEWORK.md) for running DALI2 without Docker.
+
+---
+
+## 9. Credits
+
+- **DALI2** — the multi-agent framework this project runs on (SWI-Prolog + Redis). See
+  [`DALI2_FRAMEWORK.md`](DALI2_FRAMEWORK.md) and [`RULES.md`](RULES.md).
+- **DALI** — the original meta-interpreter on SICStus Prolog,
+  [AAAI-DISIM-UnivAQ/DALI](https://github.com/AAAI-DISIM-UnivAQ/DALI).
+- The hospital emergency-dispatch scenario and the agent logic build on an existing DALI
+  implementation: [MattiaLupinetti02/DALI_emergency_dispatcher](https://github.com/MattiaLupinetti02/DALI_emergency_dispatcher).
+- Methodology: M. Wooldridge, N. R. Jennings, D. Kinny, *The Gaia Methodology for Agent-Oriented
+  Analysis and Design* (2000); F. Zambonelli, N. R. Jennings, M. Wooldridge, *Developing Multiagent
+  Systems: The Gaia Methodology* (2003).

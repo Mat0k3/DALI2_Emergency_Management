@@ -47,7 +47,7 @@ docker compose -f docker-compose.distributed.yml up --build
 
 ### Without Docker (SWI-Prolog + Redis)
 
-**Redis must be running** before starting DALI2 (see [Prerequisites](README.md#prerequisites) in README).
+**Redis must be running** before starting DALI2 (see [Prerequisites](DALI2_FRAMEWORK.md#prerequisites) in README).
 
 ```bash
 # Step 1: Start Redis (if not already running)

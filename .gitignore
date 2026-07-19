@@ -1,4 +1,30 @@
-*.log
-.DS_Store
-.idea/
+# --- Python ---
 __pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# --- Materiale di lavoro locale (non fa parte del deliverable) ---
+source_dali/
+*.bak
+*.bak.pl
+scratch/
+tmp/
+
+# --- Log di run (si tiene solo la baseline di riferimento) ---
+*.log
+!baseline_dali2.log
+
+# --- Strumenti di sviluppo locali ---
+.claude/
+.cursor/
+.aider*
+
+# --- Sistema operativo / editor ---
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/
+*.swp
