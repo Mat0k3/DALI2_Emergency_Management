@@ -60,17 +60,34 @@ thresholds and raises one of **two** emergency types:
 ### End-to-end life cycle of an emergency
 
 ```
-values_simulator ── new_hr / new_oo ──▶ health_sensor
-   health_sensor (value beyond threshold) ── alarm(Type, Ward, Patient) ──▶ ward
-      ward: def_urgency → assign_rrt
-         ├─ enough internal staff ─▶ load_rrt → taking_charge_emergency → timer → end_emergency
-         └─ not enough ─▶ waiting_hr → human_resource_request ──▶ hr_coordinator
-               hr_coordinator asks the other wards, one at a time:
-                  ├─ a ward can lend ─▶ human_resource_lending ─▶ human_resource_reply ─▶ ward assigns RRT
-                  └─ a ward cannot   ─▶ human_resource_refuse   ─▶ hr_coordinator advances immediately
-               … emergency handled ─▶ human_resource_restitution ─▶ human_resource_restore_ward
-                  (lender's staff restored — invariant: every ward returns to its full équipe)
-   Every transition is reported to the logger.
+values_simulator  --new_hr / new_oo-->  health_sensor
+
+health_sensor (value beyond threshold)
+    --alarm(Type, Ward, Patient)-->  ward
+
+ward:  def_urgency  ->  assign_rrt
+   |
+   +-- enough internal staff
+   |      load_rrt -> taking_charge_emergency -> timer -> end_emergency
+   |
+   +-- not enough staff
+          waiting_hr -> human_resource_request --> hr_coordinator
+
+          hr_coordinator asks the other wards, one at a time:
+             +-- a ward can lend
+             |      human_resource_lending --> human_resource_reply
+             |      --> the ward assigns the RRT
+             |
+             +-- a ward cannot
+                    human_resource_refuse
+                    --> hr_coordinator advances immediately
+
+emergency handled
+    --> human_resource_restitution --> human_resource_restore_ward
+    (lender's staff restored; invariant: every ward returns to its
+     full equipe)
+
+Every transition is reported to the logger.
 ```
 
 ---
@@ -159,9 +176,9 @@ Full role schemas (permissions, liveness, safety responsibilities) in `docs/GAIA
 ### 2.4 Acquaintance Model
 
 ```
-values_simulator ──▶ health_sensor ◀──▶ ward ──▶ hr_coordinator ──▶ ward
-                                         │             │             │
-                                         └─────────────┴─────────────┴──▶ logger
+values_simulator --> health_sensor <--> ward --> hr_coordinator --> ward
+                                         |             |             |
+                                         +-------------+-------------+--> logger
 ```
 
 There is **no `ward → ward` edge**: all inter-ward communication is mediated by the broker
@@ -381,9 +398,9 @@ The RRT is fixed at `['Nurses'-2, 'Doctors'-1, 'Resuscitators'-1]` for every eme
 ### Templates → generator → single file
 
 ```
-config/reparti  ─┐
-config/pazienti ─┼─►  generate.py  ──►  examples/emergency_hospital.pl
-templates/*.pl       ─┘                       (all 8 agents, one file)
+config/reparti  ---+
+config/pazienti ---+---> generate.py ---> examples/emergency_hospital.pl
+templates/*.pl  ---+                      (all 8 agents in one file)
 ```
 
 | Template | Placeholders |
@@ -404,7 +421,8 @@ is deterministic (same input → byte-identical output). To change agent behavio
 ## 5. Running the system
 
 ```sh
-python generate.py                                                  # generate the agents file
+# generate the agents file
+python generate.py
 
 # PowerShell
 $env:AGENT_FILE="examples/emergency_hospital.pl"; docker compose up --build
