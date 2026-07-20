@@ -57,33 +57,6 @@ thresholds and raises one of **two** emergency types:
 > `taking_charge_emergency`, and resumes monitoring only after `emergency_handled`. This
 > de-duplication is the ward's responsibility (`\+ believes(urgency(_,_,P))`).
 
-### End-to-end life cycle of an emergency
-
-```mermaid
-flowchart TD
-    SIM[values_simulator] -->|new_hr / new_oo| SEN[health_sensor]
-    SEN -->|"value beyond threshold<br/>alarm(Type, Ward, Patient)"| W[ward]
-    W --> URG["def_urgency<br/>emergency registered"]
-    URG --> CHK{"assign_rrt<br/>enough internal staff?"}
-    CHK -->|yes| LOAD["load_rrt<br/>RRT deducted from the equipe"]
-    CHK -->|no| WAIT["waiting_hr<br/>human_resource_request"]
-    WAIT --> CO[hr_coordinator]
-    CO --> ASK{"asks the other wards,<br/>one at a time"}
-    ASK -->|"a ward cannot"| REF["human_resource_refuse<br/>coordinator advances immediately"]
-    REF --> ASK
-    ASK -->|"a ward can lend"| LEND["human_resource_lending<br/>human_resource_reply"]
-    LEND --> LOAD
-    LOAD --> TAKE["taking_charge_emergency<br/>the sensor stops alarming"]
-    TAKE --> TIM[timer]
-    TIM --> END[end_emergency]
-    END --> BOR{"borrowed staff<br/>was used?"}
-    BOR -->|yes| RES["human_resource_restitution<br/>human_resource_restore_ward"]
-    BOR -->|no| FIN["equipe restored<br/>invariant OR-S1"]
-    RES --> FIN
-```
-
----
-
 ## 2. GAIA design
 
 ### 2.1 Roles
