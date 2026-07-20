@@ -59,35 +59,27 @@ thresholds and raises one of **two** emergency types:
 
 ### End-to-end life cycle of an emergency
 
-```
-values_simulator  --new_hr / new_oo-->  health_sensor
-
-health_sensor (value beyond threshold)
-    --alarm(Type, Ward, Patient)-->  ward
-
-ward:  def_urgency  ->  assign_rrt
-   |
-   +-- enough internal staff
-   |      load_rrt -> taking_charge_emergency -> timer -> end_emergency
-   |
-   +-- not enough staff
-          waiting_hr -> human_resource_request --> hr_coordinator
-
-          hr_coordinator asks the other wards, one at a time:
-             +-- a ward can lend
-             |      human_resource_lending --> human_resource_reply
-             |      --> the ward assigns the RRT
-             |
-             +-- a ward cannot
-                    human_resource_refuse
-                    --> hr_coordinator advances immediately
-
-emergency handled
-    --> human_resource_restitution --> human_resource_restore_ward
-    (lender's staff restored; invariant: every ward returns to its
-     full equipe)
-
-Every transition is reported to the logger.
+```mermaid
+flowchart TD
+    SIM[values_simulator] -->|new_hr / new_oo| SEN[health_sensor]
+    SEN -->|"value beyond threshold<br/>alarm(Type, Ward, Patient)"| W[ward]
+    W --> URG["def_urgency<br/>emergency registered"]
+    URG --> CHK{"assign_rrt<br/>enough internal staff?"}
+    CHK -->|yes| LOAD["load_rrt<br/>RRT deducted from the equipe"]
+    CHK -->|no| WAIT["waiting_hr<br/>human_resource_request"]
+    WAIT --> CO[hr_coordinator]
+    CO --> ASK{"asks the other wards,<br/>one at a time"}
+    ASK -->|"a ward cannot"| REF["human_resource_refuse<br/>coordinator advances immediately"]
+    REF --> ASK
+    ASK -->|"a ward can lend"| LEND["human_resource_lending<br/>human_resource_reply"]
+    LEND --> LOAD
+    LOAD --> TAKE["taking_charge_emergency<br/>the sensor stops alarming"]
+    TAKE --> TIM[timer]
+    TIM --> END[end_emergency]
+    END --> BOR{"borrowed staff<br/>was used?"}
+    BOR -->|yes| RES["human_resource_restitution<br/>human_resource_restore_ward"]
+    BOR -->|no| FIN["equipe restored<br/>invariant OR-S1"]
+    RES --> FIN
 ```
 
 ---
