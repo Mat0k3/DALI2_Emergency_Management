@@ -27,7 +27,7 @@ believes(lended_hr([])).
 shutdownE :>
     log("Shutting down agent...", []),
     believes(my_ward(Name)),
-    send(logger, log_event(shutdown, Name, [])),
+    send(logger, inform(log_event(shutdown, Name, []))),
     halt.
 
 alarmE(TP, WR, PT) :>
@@ -35,14 +35,29 @@ alarmE(TP, WR, PT) :>
     log("====== New urgency from: ~w by patient: ~w ======", [WR, PT]),
     do(def_urgency(TP, WR, PT)),
     believes(my_ward(W)),
-    send(logger, log_event(def_urgency, W, [TP, WR, PT])).
+    send(logger, inform(log_event(def_urgency, W, [TP, WR, PT]))).
 
-human_resource_requestE(Nurses,N,Doctors,D,Resuscitators,R,Rec_Ward,Patient) :>
-    log("====== new HR request ======", []),
-    believes(my_name(Send_Ward)),
-    believes(external_hr_request(Help_req_list)),
-    \+ member(Patient-_Value, Help_req_list),
-    helper(select_needy([Nurses-N, Doctors-D, Resuscitators-R], Requested)),
+%% --- Contract Net: valuta il call for proposals e offre o rifiuta ---
+%% NON scala il personale qui: solo all'aggiudicazione (altrimenti piu' offerenti
+%% si impegnerebbero contemporaneamente sulle stesse risorse).
+on_proposal(lend(Patient, Rec_Ward, N, D, R)) :-
+    believes(my_name(Me)),
+    Rec_Ward \== Me,
+    helper(select_needy(['Nurses'-N, 'Doctors'-D, 'Resuscitators'-R], Requested)),
+    believes(ward_equipe(Equipe)),
+    helper(checkRRT(Requested, Equipe, Needy)),
+    (   Needy == []
+    ->  helper(residual_capacity(Requested, Equipe, Cost)),
+        log("[BID] offro per il paziente ~w: capacita' residua ~w", [Patient, Cost]),
+        send(hr_coordinator, propose(bid(Patient, Me, Cost)))
+    ;   log("[REFUSE] non posso prestare per il paziente ~w", [Patient]),
+        send(hr_coordinator, refuse(lend(Patient, Me)))
+    ).
+
+%% Gara vinta: ORA scala il personale e conferma al broker
+accept_proposalE(lend(Patient, Rec_Ward, N, D, R)) :>
+    believes(my_name(Me)),
+    helper(select_needy(['Nurses'-N, 'Doctors'-D, 'Resuscitators'-R], Requested)),
     believes(ward_equipe(Equipe)),
     helper(checkRRT(Requested, Equipe, Needy)),
     (   Needy == []
@@ -56,12 +71,15 @@ human_resource_requestE(Nurses,N,Doctors,D,Resuscitators,R,Rec_Ward,Patient) :>
             assert_belief(lended_hr(New))
         ;   true
         ),
-        Reply = human_resource_lending(Patient, Rec_Ward, Send_Ward)
-    ;   log("[REFUSE] not enough HR for patient ~w", [Patient]),
-        Reply = human_resource_refuse(Rec_Ward, Patient, Send_Ward)
-    ),
-    send(hr_coordinator, Reply),
-    log("===== HR request handled =====", []).
+        log("[AWARD] gara vinta: presto per il paziente ~w a ~w", [Patient, Rec_Ward]),
+        send(hr_coordinator, human_resource_lending(Patient, Rec_Ward, Me))
+    ;   log("[AWARD] risorse non piu' disponibili per il paziente ~w", [Patient]),
+        send(hr_coordinator, refuse(lend(Patient, Me)))
+    ).
+
+%% Gara persa: nessuna risorsa era stata impegnata, non serve fare nulla
+reject_proposalE(lend(Patient, _Rec_Ward, _N, _D, _R)) :>
+    log("[REJECTED] offerta non selezionata per il paziente ~w", [Patient]).
 
 human_resource_replyE(N,D,R,Receiver_Ward,Sender_Ward,Patient) :>
     log("====== External HR received from ward: ~w ======", [Sender_Ward]),
@@ -82,7 +100,9 @@ human_resource_replyE(N,D,R,Receiver_Ward,Sender_Ward,Patient) :>
     helper(map_diff(EquipeNew, Requested, Temp)),
     retract_belief(ward_equipe(EquipeNew)),
     assert_belief(ward_equipe(Temp)),
-    assert_belief(rrt_assigned(Patient)).
+    assert_belief(rrt_assigned(Patient)),
+    %% conferma la ricezione: senza ack il broker rinvia (primitiva FIPA agree)
+    send(hr_coordinator, agree(hr_received(Patient))).
 
 human_resource_restore_wardE(N,D,R) :>
     log("====== Restoring ======", []),
@@ -100,8 +120,8 @@ human_resource_restore_wardE(N,D,R) :>
     member('Doctors'-New_D, Equipe),
     member('Resuscitators'-New_R, Equipe),
     believes(my_ward(Ward_instance)),
-    send(logger, log_event(human_resource_restore_ward, Ward_instance,
-                           [Old_N,Old_D,Old_R,New_N,New_D,New_R])).
+    send(logger, inform(log_event(human_resource_restore_ward, Ward_instance,
+                           [Old_N,Old_D,Old_R,New_N,New_D,New_R]))).
 
 %% ---------------- EVENTI INTERNI (I) ----------------
 %% Testa senza argomenti. Guardia in testa al corpo.
@@ -139,7 +159,7 @@ assign_rrtI :>
              human_resource_request('Nurses',N,'Doctors',D,'Resuscitators',R, Me, Patient))
     ),
     believes(my_ward(Wlog)),                                   % log source = my_ward
-    send(logger, log_event(assign_rrt, Wlog, [Result, Patient])).
+    send(logger, inform(log_event(assign_rrt, Wlog, [Result, Patient]))).
 internal_event(assign_rrt, 0, forever, true, forever).
 taking_charge_emergencyI :>
     believes(rrt_assigned(Patient)),
@@ -152,7 +172,7 @@ taking_charge_emergencyI :>
     helper(random_time(T)),
     assert_belief(emergency_timer(Patient, T)),
     log("[TIMER STARTED] ~w ticks for patient: ~w", [T, Patient]),
-    send(logger, log_event(taking_charge_emergency, Instance, [Patient])).
+    send(logger, inform(log_event(taking_charge_emergency, Instance, [Patient]))).
 internal_event(taking_charge_emergency, 0, forever, true, forever).
 tickI :>
     believes(emergency_timer(Patient, T)),
@@ -206,7 +226,7 @@ end_emergencyA(Patient) :-
     believes(my_ward(Wlog)),                                    % log source = my_ward
     send(hr_coordinator, stop_send_req(My_name, Patient)),
     send(SensorName, emergency_handled),
-    send(logger, log_event(emergency_handled, Wlog, [Patient])),
+    send(logger, inform(log_event(emergency_handled, Wlog, [Patient]))),
     (   believes(to_restore(N,D,R,Patient,Receiver_Ward,Sender_Ward))
     ->  retract_belief(to_restore(N,D,R,Patient,Receiver_Ward,Sender_Ward)),
         send(hr_coordinator,
@@ -249,6 +269,13 @@ helper(load_rrt([Key-RRTVal | T], Equipe, FinalEquipe)) :-
     select(Key-EquipeVal, Equipe, Rest),
     NewVal is EquipeVal - RRTVal,
     helper(load_rrt(T, [Key-NewVal | Rest], FinalEquipe)).
+
+%% capacita' residua del reparto se concedesse il prestito: e' l'offerta della gara.
+%% Piu' alta = reparto meno impattato = offerta migliore.
+helper(residual_capacity(Requested, Equipe, Residual)) :-
+    helper(load_rrt(Requested, Equipe, After)),
+    findall(V, member(_-V, After), Vs),
+    sum_list(Vs, Residual).
 
 helper(select_needy(List, Result)) :-
     findall(Key-Value, (member(Key-Value, List), Value > 0), Result).

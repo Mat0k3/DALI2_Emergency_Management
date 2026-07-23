@@ -34,8 +34,8 @@ Five agent **types** cooperate; the running system is generated from the configu
 | Agent type | Role(s) played | Cardinality | Generated instances (default config) |
 |---|---|---|---|
 | `values_simulator` | VitalSignGenerator | 1 | `values_simulator` |
-| `health_sensor` | HealthMonitor | 1 per patient | `health_sensor_surgery_p5`, `health_sensor_surgery_p2`, `health_sensor_cardiology_p1` |
-| `ward` | **RRTManager + HRLender** | 1 per ward | `ward_cardiology`, `ward_surgery` |
+| `health_sensor` | HealthMonitor | 1 per patient | one per row of `config/pazienti` (7 with the default config) |
+| `ward` | **RRTManager + HRLender** | 1 per ward | `ward_cardiology`, `ward_surgery`, `ward_icu`, `ward_pediatrics` |
 | `hr_coordinator` | HRBroker | 1 (singleton) | `hr_coordinator` |
 | `logger` | EventRecorder | 1 (singleton) | `logger` |
 
@@ -87,9 +87,11 @@ Full role schemas (permissions, liveness, safety responsibilities) in `docs/GAIA
 | Event | Type | Source |
 |---|---|---|
 | `alarm(Type, Ward, Patient)` | external | health_sensor |
-| `human_resource_request(Nurses,N,Doctors,D,Resuscitators,R,Rec_Ward,Patient)` | external | hr_coordinator |
 | `human_resource_reply(N,D,R,Receiver_Ward,Sender_Ward,Patient)` | external | hr_coordinator |
 | `human_resource_restore_ward(N,D,R)` | external | hr_coordinator |
+| `propose(lend(Patient,Rec_Ward,N,D,R))` | external (FIPA) | hr_coordinator |
+| `accept_proposal(lend(...))` | external (FIPA) | hr_coordinator |
+| `reject_proposal(lend(...))` | external (FIPA) | hr_coordinator |
 | `shutdown` | external | — |
 | `assign_rrt`, `taking_charge_emergency`, `tick` | internal | ward |
 
@@ -97,11 +99,13 @@ Full role schemas (permissions, liveness, safety responsibilities) in `docs/GAIA
 | Event | Type | Source |
 |---|---|---|
 | `human_resource_request(Nurses,N,Doctors,D,Resuscitators,R,From,Patient)` | external | ward |
+| `propose(bid(Patient,Ward,Cost))` | external (FIPA) | ward |
+| `refuse(lend(Patient,Ward))` | external (FIPA) | ward |
 | `human_resource_lending(Patient,Receiver_Ward,Sender_Ward)` | external | ward |
-| `human_resource_refuse(Rec_Ward,Patient,Send_Ward)` | external | ward |
+| `agree(hr_received(Patient))` | external (FIPA) | ward |
 | `human_resource_restitution(N,D,R,Patient,Receiver_Ward,Sender_Ward)` | external | ward |
 | `stop_send_req(Ward,Patient)` | external | ward |
-| `send_req_to_wards`, `sending_tick`, `timeout_tick` | internal | hr_coordinator |
+| `cfp_deadline`, `award_timeout`, `reply_timeout`, `timeout_tick` | internal | hr_coordinator |
 
 #### values_simulator
 | Event | Type | Source |
@@ -126,15 +130,20 @@ Full role schemas (permissions, liveness, safety responsibilities) in `docs/GAIA
 | `taking_charge_emergencyI` | Notify the sensor and start the emergency timer |
 | `tickI` | Decrement the emergency timer; trigger closure at zero |
 | `end_emergencyA(Patient)` | Release the RRT, notify sensor/logger, restitute borrowed staff if any |
-| `human_resource_requestE` | As lender: lend if possible, **otherwise reply with an explicit refuse** |
+| `on_proposal(lend(...))` | As lender: bid with the residual capacity, or `refuse` — **commits no staff** |
+| `accept_proposalE(lend(...))` | On award: **now** deduct the staff and confirm the lending |
+| `reject_proposalE(lend(...))` | On rejection: nothing to undo (bidding committed nothing) |
 
 #### hr_coordinator
 | Action / Rule | Description |
 |---|---|
-| `helper(send_req(Requests,From,Patient))` | Start forwarding a request to the wards |
-| `send_req_to_wardsI` | Forward the request to one ward at a time |
-| `human_resource_refuseE` | On refuse: cancel that ward's pending timer and advance immediately (no timeout wait) |
-| `human_resource_lendingE` | On lending: **remove the served entry** from `hr_requests` and forward the reply |
+| `open_cfpA(Patient,...)` | Open the contract: reset previous bids and `broadcast(propose(lend(...)))` |
+| `on_proposal(bid(...))` | Record a ward's bid for the open contract |
+| `cfp_deadlineI` | At deadline: rank the bids, `accept_proposal` to the winner, `reject_proposal` to the others |
+| `refuseE(lend(...))` | Log a ward's explicit refusal |
+| `human_resource_lendingE` | On lending: **remove the served entry** from `hr_requests`, forward the reply, await the ack |
+| `agreeE(hr_received(...))` | The requester's ack: staff arrived, stop the resend timer |
+| `reply_timeoutI` | No ack: resend the reply; after N tries, restitute the staff (no loss, no stuck patient) |
 | `human_resource_restitutionE` | Forward the restitution to the lender, cleaning only that `(ward,patient)` entry |
 | `stop_send_reqE(Ward,Patient)` | Cancel the pending request for that specific `(ward,patient)` |
 
@@ -167,13 +176,16 @@ Full table with status in `docs/GAIA.md §4`.
 
 ### 2.6 Interaction protocols
 
-`MonitorVitals`, `EmergencyAlarm`, `TakeInCharge`, `EmergencyClosure`, `HRRequest`, `HRProposal`,
-`HRLending`, **`HRRefuse`**, `HRRestitution`, `CancelRequest`, `LogEvent`. Each is fully specified
-(purpose / initiator / responder / inputs / outputs / processing) in `docs/GAIA.md §5`.
+`MonitorVitals`, `EmergencyAlarm`, `TakeInCharge`, `EmergencyClosure`, `HRRequest`,
+**`CallForProposals`**, `HRLending`, `HRRestitution`, `CancelRequest`, `LogEvent`. Each is fully
+specified (purpose / initiator / responder / inputs / outputs / processing) in `docs/GAIA.md §5`.
 
-> **`HRProposal` is sequential**: the broker asks the wards one at a time (3-tick window each).
-> On a refuse it advances immediately instead of waiting for the timeout. This is the main latency
-> source and the target of the proposed **Contract Net** extension (E2).
+> **`CallForProposals` implements the FIPA Contract Net Protocol.** The broker `broadcast`s a call
+> to **all** wards at once; each replies with a `propose` (bid = residual capacity if it lent) or a
+> `refuse`; at the deadline the broker awards to the best bidder with `accept_proposal` and rejects
+> the others with `reject_proposal`. Bidding **commits no staff** — only the winner deducts it on
+> award. Because the solicitation is a broadcast, the number of rounds does not grow with the number
+> of wards.
 
 ---
 
@@ -212,28 +224,36 @@ classDiagram
         +taking_charge_emergencyI()
         +tickI()
         +end_emergencyA(Patient)
-        +human_resource_requestE(...)
+        +on_proposal(lend(...))
+        +accept_proposalE(lend(...))
+        +reject_proposalE(lend(...))
         +human_resource_replyE(...)
         +human_resource_restore_wardE(N, D, R)
-        +helper checkRRT() load_rrt() map_diff() map_sum()
+        +helper checkRRT() load_rrt() residual_capacity() map_diff() map_sum()
     }
 
     class hr_coordinator {
         +believes known_wards
         +believes hr_requests
-        +believes to_send
-        +believes pending_req_timer
+        +believes cfp_open
+        +believes bid
+        +believes awaiting_lending
+        +believes awaiting_reply
         +believes emergency_timer
         +believes sended_req
         +human_resource_requestE(...)
-        +send_req_to_wardsI()
-        +sending_tickI()
+        +open_cfpA(Patient, ReqWard, N, D, R)
+        +on_proposal(bid(...))
+        +cfp_deadlineI()
+        +award_timeoutI()
+        +reply_timeoutI()
         +timeout_tickI()
+        +refuseE(lend(...))
         +human_resource_lendingE(Patient, Receiver, Sender)
-        +human_resource_refuseE(Rec_Ward, Patient, Send_Ward)
+        +agreeE(hr_received(Patient))
         +human_resource_restitutionE(...)
         +stop_send_reqE(Receiver_Ward, Patient)
-        +helper send_req() select_needy() get_value()
+        +helper select_needy() get_value() reject_losers()
     }
 
     class values_simulator {
@@ -255,9 +275,14 @@ classDiagram
         new_hr(Patient, HR)
         new_oo(Patient, OO)
         human_resource_request(Role1, N, Role2, D, Role3, R, From, Patient)
-        human_resource_reply(N, D, R, Receiver, Sender, Patient)
+        propose(lend(Patient, Rec_Ward, N, D, R))
+        propose(bid(Patient, Ward, Cost))
+        refuse(lend(Patient, Ward))
+        accept_proposal(lend(...))
+        reject_proposal(lend(...))
         human_resource_lending(Patient, Receiver, Sender)
-        human_resource_refuse(Rec_Ward, Patient, Send_Ward)
+        agree(hr_received(Patient))
+        human_resource_reply(N, D, R, Receiver, Sender, Patient)
         human_resource_restitution(N, D, R, Patient, Receiver, Sender)
         human_resource_restore_ward(N, D, R)
         stop_send_req(Ward, Patient)
@@ -305,21 +330,23 @@ sequenceDiagram
     health_sensor->>ward: alarm(Type, Ward, Patient)
     ward->>logger: log_event(def_urgency, W, [...])
 
-    %% Resource assessment
+    %% Resource assessment — FIPA Contract Net
     alt insufficient internal staff
         ward->>hr_coordinator: human_resource_request(N,D,R, Me, Patient)
-        hr_coordinator->>logger: log_event(human_resource_request, ...)
-        loop one ward at a time
-            hr_coordinator-->>wardLender: human_resource_request(N,D,R, From, Patient)
-            alt lender can help
-                wardLender-->>hr_coordinator: human_resource_lending(Patient, Rec_Ward, Send_Ward)
-                Note right of hr_coordinator: entry removed from hr_requests AT LENDING
-                hr_coordinator-->>ward: human_resource_reply(N,D,R, Receiver, Sender, Patient)
-            else lender cannot help
-                wardLender-->>hr_coordinator: human_resource_refuse(Rec_Ward, Patient, Send_Ward)
-                Note right of hr_coordinator: cancel pending timer, advance immediately
-            end
+        hr_coordinator->>logger: inform(log_event(human_resource_request, ...))
+        hr_coordinator-)wardLender: broadcast propose(lend(Patient, ReqWard, N,D,R))
+        Note over wardLender: each ward evaluates;<br/>bidding commits no staff
+        alt a ward can lend
+            wardLender-->>hr_coordinator: propose(bid(Patient, Ward, Cost))
+        else a ward cannot
+            wardLender-->>hr_coordinator: refuse(lend(Patient, Ward))
         end
+        Note right of hr_coordinator: at deadline: rank bids
+        hr_coordinator-->>wardLender: accept_proposal (winner) / reject_proposal (others)
+        wardLender-->>hr_coordinator: human_resource_lending(Patient, Rec_Ward, Send_Ward)
+        Note right of hr_coordinator: entry removed from hr_requests AT LENDING
+        hr_coordinator-->>ward: human_resource_reply(N,D,R, Receiver, Sender, Patient)
+        ward-->>hr_coordinator: agree(hr_received(Patient))
     end
 
     %% Local response
@@ -348,14 +375,17 @@ The system dimension is defined by **two files**, read by the **generator** (not
 
 - **`config/reparti`** — `reparto(Ward, [Nurses, Doctors, Resuscitators]).`
   ```prolog
-  reparto(cardiology, [4, 2, 2]).
-  reparto(surgery,    [2, 1, 1]).
+  reparto(cardiology, [4, 2, 2]).   % capacious: typical lender
+  reparto(surgery,    [2, 1, 1]).   % exact staff for one RRT: typical requester
+  reparto(icu,        [4, 2, 2]).   % second lender: creates competition in the contest
+  reparto(pediatrics, [2, 1, 1]).   % second requester: concurrent contests
   ```
 - **`config/pazienti`** — `patient(Patient, Ward).`
   ```prolog
-  patient(p5, surgery).
-  patient(p2, surgery).
-  patient(p1, cardiology).
+  patient(p1, cardiology).   patient(p3, cardiology).
+  patient(p2, surgery).      patient(p5, surgery).
+  patient(p4, icu).
+  patient(p6, pediatrics).   patient(p7, pediatrics).
   ```
 
 The RRT is fixed at `['Nurses'-2, 'Doctors'-1, 'Resuscitators'-1]` for every emergency.
@@ -365,7 +395,7 @@ The RRT is fixed at `['Nurses'-2, 'Doctors'-1, 'Resuscitators'-1]` for every eme
 ```
 config/reparti  ---+
 config/pazienti ---+---> generate.py ---> examples/emergency_hospital.pl
-templates/*.pl  ---+                      (all 8 agents in one file)
+templates/*.pl  ---+                      (all agents in one file; 14 with the default config)
 ```
 
 | Template | Placeholders |
@@ -397,6 +427,52 @@ AGENT_FILE=examples/emergency_hospital.pl docker compose up --build
 
 Web UI: <http://localhost:8080> — dashboard, log viewer, message sender, agent inspector.
 Stop with `docker compose down`. Full details in `docs/USO.md`.
+
+### Test / reproduce the reference run
+
+The system is asynchronous and non-deterministic, so there are no unit tests: testing is
+**observational on the log**, plus manual interaction through the Web UI.
+
+```sh
+# 1. generate and start
+python generate.py
+AGENT_FILE=examples/emergency_hospital.pl docker compose up --build   # (PowerShell: set $env:AGENT_FILE first)
+
+# 2. open the Web UI and watch the agents run
+#    http://localhost:8080   ->  dashboard, log viewer (filter by agent), message sender, inspector
+
+# 3. let it run ~10 min, then capture the log and compute the metrics
+docker compose logs > run.log
+python scripts/compare_metrics.py baseline_dali2.log run.log         # side-by-side with the reference
+
+# 4. inject a message by hand (Web UI "message sender"), e.g. shutdown to an agent
+#    or force a scenario by editing config/reparti and re-running generate.py (see docs/USO.md §8)
+```
+
+A healthy run shows, in the log: `New urgency` → `RRT regularly assigned` → `taking_charge_emergency`
+→ `[END EMERGENCY]`, and for the loan path a full Contract Net contest
+`[CFP]` → `[BID]` (from several wards) → `[AWARD]` → `HR lended` → `HR restitution` → `after restore`.
+The metrics must report **conservation OR-S1 = OK** and **0 patients stuck in `waiting_hr`**.
+
+### Screenshots
+
+> The images below are the exam deliverable — capture them from a live run at
+> <http://localhost:8080> and save them under `docs/img/` with the names used here.
+
+<!-- CAPTURE: the dashboard with all 14 agents listed and active (green). Whole page. -->
+![Dashboard — 14 agents running](docs/img/01-dashboard.png)
+
+<!-- CAPTURE: the log viewer filtered on `hr_coordinator`, showing ONE full Contract Net contest:
+     the [CFP] line, several [BID] lines from different wards, the [AWARD] line, then HR lended. -->
+![Contract Net contest in the log viewer](docs/img/02-contract-net-log.png)
+
+<!-- CAPTURE: the agent inspector on a ward (e.g. ward_surgery), showing its beliefs —
+     ward_equipe, urgency, rrt_assigned — while an emergency is in progress. -->
+![Agent inspector — a ward's beliefs](docs/img/03-agent-inspector-ward.png)
+
+<!-- CAPTURE: the terminal with the output of `python scripts/compare_metrics.py baseline_dali2.log`
+     (emergencies 132/132, conservation OK, contract net 12/34/12, 0 stuck). -->
+![Metrics on the reference run](docs/img/04-metrics.png)
 
 ---
 
@@ -432,22 +508,26 @@ python scripts/compare_metrics.py baseline_dali2.log                  # one log
 python scripts/compare_metrics.py baseline_dali2.log new_run.log      # side-by-side
 ```
 
-Reference run — `baseline_dali2.log`, 12.4 minutes, default configuration:
+Reference run — `baseline_dali2.log`, 14.5 minutes, default configuration (4 wards, 7 patients,
+14 agents):
 
 ```
-  emergencies opened / closed  67 / 67
-  (a) latency INTERNAL         0.0s mean  (n=64)     [at the 1s resolution floor]
-  (a) latency with LOAN        3.0s mean  (n=3)
-  (c) completed loan cycles    3  (lended=3, restit=3)
-  (b) conservation OR-S1       OK
+  run duration                 872s (14.5 min)
+  emergencies opened / closed  132 / 132
+  (a) latency INTERNAL         0.0s mean  (n=120)    [at the 1s resolution floor]
+  (a) latency with LOAN        4.1s mean  (n=12)
+  (c) completed loan cycles    12  (lended=12, restit=12)
+      explicit refusals        2
+      contract net cfp/bids/awards   12 / 34 / 12
+  (b) conservation OR-S1       OK  (all four wards return to baseline)
   (d) stuck in waiting_hr      0
-  (e) emergency mix            high_hr=22 (31%)  low_o2=48 (69%)
+  (e) emergency mix            high_hr=43 (32%)  low_o2=91 (68%)
 ```
 
-> Loan cases complete in **~3 s**, thanks to the 1-second cycle and the explicit refuse that
-> avoids timeout waits. With only two wards, sequential forwarding costs little: demonstrating the
-> value of the proposed Contract Net extension requires 4+ wards, where sequential forwarding
-> degrades linearly and a broadcast does not.
+> With four wards each contest collects bids from **all** potential lenders in a single round
+> (34 bids over 12 contests) and awards to the least-impacted one: the cost function genuinely
+> decides. Because the solicitation is a broadcast, the number of rounds does not grow with the
+> number of wards — the structural advantage of the Contract Net over sequential forwarding.
 
 ---
 
@@ -456,7 +536,7 @@ Reference run — `baseline_dali2.log`, 12.4 minutes, default configuration:
 No local SWI-Prolog or Redis installation is needed — Docker Compose starts everything.
 
 ```sh
-git clone <YOUR_NEW_REPO_URL>
+git clone https://github.com/Mat0k3/DALI2_Emergency_project.git
 cd <repo>
 
 python generate.py

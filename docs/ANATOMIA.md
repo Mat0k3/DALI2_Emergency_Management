@@ -161,7 +161,7 @@ di stringhe per passare dall'attributo semantico al destinatario.
 
 ## 3. Gli agenti, uno per uno
 
-Con la configurazione di default il sistema ha **8 agenti**: 2 ward, 3 sensori, il coordinatore,
+Con la configurazione di default il sistema ha **14 agenti**: 4 ward, 7 sensori, il coordinatore,
 il simulatore, il logger.
 
 ### 3.1 `ward.template.pl` — il reparto, il cuore del sistema
@@ -219,7 +219,9 @@ end_emergencyA(Paziente)                     ← AZIONE
 
 | Evento | Cosa fa |
 |---|---|
-| `human_resource_requestE/8` | il coordinatore chiede personale: se `checkRRT` dice che ce n'è, lo scala e risponde `human_resource_lending`; **altrimenti risponde `human_resource_refuse`** |
+| `on_proposal(lend(...))` | arriva il *call for proposals*: se `checkRRT` dice che le risorse ci sono, offre con `propose(bid(Paziente, Me, CapacitaResidua))`; altrimenti risponde con la primitiva FIPA `refuse(...)`. **Non impegna nulla in fase di offerta** |
+| `accept_proposalE(lend(...))` | gara vinta: **ora** ri-verifica, scala il personale e conferma con `human_resource_lending` |
+| `reject_proposalE(lend(...))` | gara persa: nessuna risorsa era impegnata, non serve fare nulla |
 | `human_resource_replyE/6` | arriva il personale prestato: `add_external_equipe`, esce da `waiting_hr`, assegna il RRT, registra `to_restore` |
 | `human_resource_restore_wardE/3` | il personale prestato torna a casa: `map_sum` nell'équipe |
 
@@ -247,8 +249,23 @@ Gli allarmi sono **at-least-once**: il sensore continua ad allarmare finché non
 
 ### 3.3 `hr_coordinator.block.pl` — il broker ospedaliero
 
-Singleton. Non ha personale proprio: **media ogni prestito fra reparti**. I reparti non si
-conoscono fra loro.
+Singleton. Non ha personale proprio: **media ogni prestito fra reparti** tramite il **Contract
+Net Protocol** (FIPA). I reparti non si conoscono fra loro.
+
+```
+1. broadcast(propose(lend(...)))      call for proposals a TUTTI i reparti, un solo round
+2. propose(bid(Paziente,Ward,Costo))  offerta di chi può cedere         refuse(lend(Paziente,Ward))        rifiuto di chi non può          } risposta obbligatoria
+3. accept_proposal(vincitore, ...)    aggiudicazione alla migliore offerta
+   reject_proposal(perdenti, ...)     scarto delle altre
+```
+
+**Il punto di correttezza**: un reparto **non scala il personale quando offre**, solo quando
+riceve `accept_proposal`. Altrimenti più offerenti si impegnerebbero contemporaneamente sulle
+stesse risorse. Il vincitore ri-verifica la disponibilità prima di scalare, e se nel frattempo lo
+stato è cambiato risponde `refuse` invece di fallire in silenzio.
+
+**La funzione di costo** è la **capacità residua** del reparto dopo l'ipotetico prestito (somma
+del personale che gli resterebbe). Vince l'offerta più alta: il reparto meno impattato.
 
 **Struttura dati centrale:**
 
@@ -263,31 +280,25 @@ struttura singola mutabile**, con **4 soli siti di scrittura** (`requestE`, `len
 
 | Evento | Cosa fa |
 |---|---|
-| `human_resource_requestE/8` | registra la richiesta in `hr_requests`, chiama `helper(send_req/3)` |
-| `send_req_to_wardsI` | **INTERNO**: prende **un reparto alla volta** da `to_send` (con `last/2`), gli inoltra la richiesta, arma `pending_req_timer` = 3 tick |
-| `sending_tickI` | **INTERNO**: decrementa `pending_req_timer`; a scadenza ritenta |
-| `timeout_tickI` | **INTERNO**: decrementa `emergency_timer` (backoff di ri-giro); a scadenza ritenta |
-| `human_resource_lendingE/3` | un reparto ha accettato → **rimuove l'entry da `hr_requests`** e inoltra `human_resource_reply` al richiedente |
-| `human_resource_refuseE/3` | rifiuto esplicito → cancella subito `pending_req_timer` e passa al backoff, **senza attendere il timeout** |
+| `human_resource_requestE/8` | registra la richiesta in `hr_requests`, poi `do(open_cfp(...))` |
+| `open_cfpA/5` | **AZIONE**: azzera lo stato della gara precedente e lancia il `broadcast(propose(lend(...)))` |
+| `on_proposal(bid(...))` | raccoglie l'offerta di un reparto (belief `bid/3`) |
+| `refuseE/1` | rifiuto esplicito di un reparto: registrato, il reparto è fuori dalla gara |
+| `cfp_deadlineI` | **INTERNO**: decrementa `cfp_open`; a scadenza ordina le offerte, `accept_proposal` al migliore e `reject_proposal` agli altri. Se non ci sono offerte → backoff |
+| `award_timeoutI` | **INTERNO**: se il vincitore non conferma il prestito entro 5 tick, riapre la gara |
+| `timeout_tickI` | **INTERNO**: backoff; a scadenza **riapre la gara** per la richiesta ancora pendente |
+| `human_resource_lendingE/3` | il vincitore ha confermato → **rimuove l'entry da `hr_requests`**, inoltra `human_resource_reply` al richiedente e attende l'ack |
+| `agreeE/1` | ack del richiedente (`agree(hr_received(P))`): il personale è arrivato, ferma il timer di rinvio |
+| `reply_timeoutI` | **INTERNO**: se l'ack non arriva, rinvia il reply; esaurititi i tentativi restituisce il personale (niente perdita, niente paziente appeso) |
 | `human_resource_restitutionE/6` | il richiedente restituisce → inoltra `human_resource_restore_ward` al prestatore |
 | `stop_send_reqE/2` | il reparto non ha più bisogno → annulla la richiesta pendente di **quel** `(ward, paziente)` |
 
-**`send_req_to_wardsI` merita attenzione.** È l'unico evento interno che compie effetti
-collaterali anche quando *non* deve reagire, secondo lo schema:
+**Filtro di comunicazione.** Il coordinatore dichiara regole `told/3` con **priorità**: le
+richieste di soccorso (100) precedono le conferme di prestito (90), poi offerte e rifiuti (80), poi
+restituzioni (70) e amministrazione (60). Il motore ordina la coda in ingresso di conseguenza.
 
-```
-[A] believes(to_send(P, From, Wards))     se assente: corpo fallisce subito, zero side-effect
-[B] Wards ≠ [] → estrai l'ultimo ward, riscrivi to_send (pop), controlla il timer,
-                 leggi hr_requests
-[C] handler:   se destinatario ≠ richiedente → arma il timer e invia la richiesta
-[D] Wards = [] → backoff (emergency_timer 10), pulisci, poi `fail` INTENZIONALE
-```
-
-Il `fail` in `[D]` è essenziale: i side-effect di backoff **devono** persistere, ma l'handler
-**non deve** risultare scattato. È commentato nel codice come intenzionale proprio perché un
-`fail` nudo in fondo a un ramo è ciò che una modifica futura "correggerebbe" per errore.
-
-**Helper:** `select_needy/2`, `get_value/4`, `send_req/3`.
+**Helper:** `select_needy/2`, `get_value/4`, `reject_losers/3` (invia `reject_proposal` a tutti
+gli offerenti tranne il vincitore).
 
 ### 3.4 `values_simulator.template.pl` — il generatore di eventi
 
@@ -318,9 +329,11 @@ desaturazioni che tachicardie (misurato: 69% `low_o2` / 31% `high_hr`).
 Singleton passivo, interfaccia unica:
 
 ```prolog
-log_eventE(Type, Source, Data) :>
+informE(log_event(Type, Source, Data)) :>
     log("LOG [~w] from ~w: ~w", [Type, Source, Data]).
 ```
+
+Gli eventi arrivano tramite la primitiva FIPA `inform`, non come messaggi generici.
 
 > ⚠️ È una versione **minimale**: registra gli eventi nel log unificato del framework, senza
 > produrre un diario formattato leggibile. Le metriche si estraggono dai log dei *ward* (vedi
@@ -336,15 +349,18 @@ Sono letti dal **generatore**, non dagli agenti.
 ```prolog
 reparto(cardiology, [4, 2, 2]).    % nurses, doctors, resuscitators
 reparto(surgery,    [2, 1, 1]).
+reparto(icu,        [4, 2, 2]).
+reparto(pediatrics, [2, 1, 1]).
 ```
 Da qui il generatore ricava: un blocco ward per riga, l'`{{EQUIPE}}` di ciascuno (convertita in
 `['Nurses'-4,'Doctors'-2,'Resuscitators'-2]`) e la lista `{{WARDS}}` del coordinatore.
 
 ### `config/pazienti`
 ```prolog
-patient(p5, surgery).
-patient(p2, surgery).
-patient(p1, cardiology).
+patient(p1, cardiology).   patient(p3, cardiology).
+patient(p2, surgery).      patient(p5, surgery).
+patient(p4, icu).
+patient(p6, pediatrics).   patient(p7, pediatrics).
 ```
 Da qui: un blocco `health_sensor` per riga e i target del `values_simulator`.
 
@@ -416,16 +432,22 @@ ward_surgery                          alarmE → def_urgency → logger
         └── NO ─► waiting_hr(p2)
                   │  human_resource_request(2,1,1, ward_surgery, p2)
                   ▼
-           hr_coordinator             interpella i reparti UNO ALLA VOLTA (3 tick ciascuno)
-                  │  human_resource_request(...)
+           hr_coordinator             broadcast(propose(lend(...))) a TUTTI i reparti (Contract Net)
+                  │  propose(lend(p2, ward_surgery, 2,1,1))
                   ▼
-           ward_cardiology            ha personale → scala l'équipe
+           ogni reparto               propose(bid(p2, Me, capacita_residua))  oppure  refuse(lend(...))
+                  │  (nessuno scala il personale in fase di offerta)
+                  ▼
+           hr_coordinator             a scadenza: accept_proposal al migliore, reject_proposal agli altri
+                  │  accept_proposal(lend(p2, ward_surgery, 2,1,1))
+                  ▼
+           ward_cardiology (vincitore) ORA scala l'équipe → human_resource_lending(p2, ...)
                   │  human_resource_lending(p2, ward_surgery, ward_cardiology)
-                  ▼                   (altrimenti: human_resource_refuse → il broker avanza subito)
+                  ▼
            hr_coordinator             rimuove l'entry da hr_requests (al PRESTITO)
                   │  human_resource_reply(2,1,1, ...)
                   ▼
-           ward_surgery               add_external_equipe → RRT assegnato → timer → end_emergency
+           ward_surgery               add_external_equipe → agree(hr_received) → RRT assegnato → timer → end_emergency
                   │  human_resource_restitution(...)
                   ▼
            hr_coordinator
@@ -446,13 +468,14 @@ in Prolog una clausola che fallisce a metà lascia gli effetti già eseguiti e n
 | Invariante | Dove vive | Cosa garantisce |
 |---|---|---|
 | **retract prima di assert** su belief a struttura singola | `ward_equipe`, `external_hr_request`, `lended_hr` (ward); `hr_requests` (coordinator, 4 siti) | `believes/1` non restituisce mai un valore stale |
-| **risposta sempre emessa** dal prestatore | `ward` → `human_resource_requestE`, ramo `else` | il broker non attende mai un timeout inutile (**OR-L2**) |
+| **risposta sempre emessa** dal prestatore | `ward` → `on_proposal(lend(...))`, ramo `else` | ogni reparto risponde al *cfp* con un'offerta o un rifiuto: il broker non attende mai un timeout inutile (**OR-L2**) |
+| **nessuna risorsa impegnata in fase di offerta** | `ward` → `on_proposal` vs `accept_proposalE` | più offerenti non possono impegnare le stesse risorse; solo il vincitore scala |
 | **`New_global` a livello globale** | `coordinator` → `restitutionE`, `stop_send_reqE` | una restituzione non azzera le richieste pendenti degli altri reparti |
 | **entry rimossa al prestito** | `coordinator` → `lendingE` | una richiesta servita non resta fra le pendenti |
-| **chiavi complete** su `sended_req(From, Patient)` | `coordinator` → `helper(send_req/3)` | una cancellazione non può scavalcare la richiesta di un altro reparto |
+| **stato della gara azzerato all'apertura** | `coordinator` → `open_cfpA` | offerte di gare precedenti non inquinano quella nuova |
 | **guardia esplicita** su `to_restore` | `ward` → `end_emergencyA` | niente fallimento a metà dopo i `retract` |
 | **retract totale** su `urgency(_,_,P)` | `ward` → `end_emergencyA` | la chiusura non dipende da una query che potrebbe fallire |
-| **`fail` intenzionale** nel ramo `[D]` | `coordinator` → `send_req_to_wardsI` | il backoff persiste ma la reazione non risulta scattata |
+| **riapertura garantita** | `coordinator` → `award_timeoutI`, `timeout_tickI` | né un'assenza di offerte né un vincitore che non conferma lasciano la richiesta appesa |
 
 ---
 

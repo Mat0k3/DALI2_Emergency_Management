@@ -108,7 +108,7 @@ e che l'organizzazione nel suo complesso deve rispettare. Si dividono in **safet
 | **OR-S1** | **Conservazione del personale.** La somma del personale su tutti i reparti, incluso quello in prestito e quello impegnato in un RRT, è costante nel tempo. Nessuna risorsa può essere creata o distrutta. | ✅ verificata sul log (l'équipe torna sempre a 4/2/2) — resta **fragile**: un fallimento a metà di `end_emergencyA` la violerebbe in silenzio |
 | **OR-S2** | **Restituzione garantita.** Il personale ottenuto in prestito deve essere restituito al reparto prestatore entro la chiusura dell'emergenza per cui era stato richiesto. | ✅ implementata (`to_restore/6` → `human_resource_restitution`) |
 | **OR-S3** | **Unicità del RRT.** Un paziente non può avere più di un RRT assegnato contemporaneamente. | ✅ garantita dal blocco `patient_taken_in_charge(1)` nel `HealthMonitor` |
-| **OR-S4** | **Autonomia minima del prestatore.** Un reparto non può prestare personale se ciò lo lascerebbe incapace di coprire almeno un RRT per i propri pazienti. | ❌ **NON implementata**. Oggi `human_resource_requestE` presta se `checkRRT` trova risorse libere, senza alcuna riserva di sicurezza. Un reparto può svuotarsi completamente. |
+| **OR-S4** | **Autonomia minima del prestatore.** Un reparto non può prestare personale se ciò lo lascerebbe incapace di coprire almeno un RRT per i propri pazienti. | ⚠️ **parziale**. La funzione di costo del Contract Net premia il reparto meno impattato, quindi a parità di offerte vince chi resta più capiente; manca però una **soglia minima** che vieti del tutto il prestito sotto la riserva. Completamento in E3. |
 | **OR-S5** | **Non-starvation.** Un paziente in attesa non può essere scavalcato da un paziente arrivato dopo. | ❌ **VIOLATA**. Difetto strutturale, vedi §8. |
 
 ### Liveness rules
@@ -116,9 +116,9 @@ e che l'organizzazione nel suo complesso deve rispettare. Si dividono in **safet
 | ID | Regola | Stato attuale |
 |---|---|---|
 | **OR-L1** | **Copertura.** Ogni emergenza rilevata viene prima o poi presa in carico. | ⚠️ garantita solo *probabilisticamente*: se nessun reparto ha risorse, `HRBroker` ricomincia il giro all'infinito, senza escalation né fallimento dichiarato |
-| **OR-L2** | **Terminazione del prestito.** Ogni richiesta di prestito termina in un prestito o in un rifiuto esplicito. | ✅ **implementata**: il ramo `else` di `human_resource_requestE` invia `human_resource_refuse(Rec_Ward,Patient,Send_Ward)`; il broker (`human_resource_refuseE`) cancella subito il `pending_req_timer` del reparto invece di attenderne la scadenza |
+| **OR-L2** | **Terminazione del prestito.** Ogni richiesta di prestito termina in un prestito o in un rifiuto esplicito. | ✅ **implementata**: nel Contract Net ogni reparto risponde obbligatoriamente al `cfp` con `propose(bid(...))` o `refuse(...)`. Se nessuno offre, il broker arma un backoff e riapre la gara; se il vincitore non conferma, `awaiting_lending` la riapre |
 | **OR-L3** | **Osservabilità.** Ogni transizione di stato rilevante è registrata nell'`event_log`. | ✅ implementata |
-| **OR-L4** | **Minimizzazione della latenza.** Il tempo fra rilevazione e presa in carico deve tendere al minimo compatibile con le risorse. | ⚠️ non misurato dal sistema, benché sia il goal dichiarato |
+| **OR-L4** | **Minimizzazione della latenza.** Il tempo fra rilevazione e presa in carico deve tendere al minimo compatibile con le risorse. | ✅ **migliorata**: il Contract Net interpella tutti i reparti in **un solo round** invece che in sequenza, quindi la latenza non cresce col numero di reparti. Misurata esternamente con `scripts/compare_metrics.py` |
 
 > Le regole **OR-S4, OR-S5, OR-L1, OR-L2** sono la giustificazione formale delle estensioni
 > proposte in §9: non sono "miglioramenti" opinabili, sono **violazioni documentate di vincoli
@@ -204,17 +204,20 @@ Ogni protocollo è descritto con la *protocol definition* GAIA:
 
 ---
 
-### `HRProposal` *(oggi: inoltro sequenziale)*
+### `CallForProposals` *(Contract Net Protocol, FIPA)*
 
 | | |
 |---|---|
-| **Purpose** | Individuare un reparto disposto a cedere il personale richiesto |
+| **Purpose** | Individuare, **fra tutti i reparti simultaneamente**, quello che può cedere il personale richiesto con il minor impatto sulla propria operatività |
 | **Initiator** | HRBroker |
-| **Responder** | HRLender |
-| **Inputs** | `Nurses`, `Doctors`, `Resuscitators`, `RequestingWard`, `Patient` |
-| **Outputs** | `HRLending` (accettazione) **oppure** `HRRefuse` (rifiuto esplicito) |
-| **Processing** | ⚠️ **Il broker interpella i reparti UNO ALLA VOLTA**, in sequenza. Per ciascuno avvia `pending_req_timer = 3 tick`; il reparto risponde **sempre**, con `HRLending` o con `HRRefuse`. Alla ricezione di un `HRRefuse` il broker cancella immediatamente il `pending_req_timer` di quel reparto e passa al successivo (o, se il giro è esaurito, arma un backoff `emergency_timer` breve prima di ricominciare). Il timer da 3 tick resta come fallback per il caso di reparto muto/irraggiungibile. |
-| **Difetti residui** | (b) **nessuna competizione**: vince il primo interpellato, non il migliore; (c) l'inoltro resta **sequenziale** → con ≥3 reparti la latenza cresce col numero di reparti interpellati. *(Il difetto (a) — nessun rifiuto esplicito, violazione OR-L2 — è risolto dal rifiuto esplicito.)* Entrambi i residui sono l'oggetto di **E2 (Contract Net)**. |
+| **Responder** | HRLender (*broadcast*, tutti i reparti) |
+| **Inputs** | `Patient`, `RequestingWard`, `Nurses`, `Doctors`, `Resuscitators` |
+| **Outputs** | insieme di offerte (`propose(bid(...))`) e rifiuti (`refuse(...)`); aggiudicazione al migliore |
+| **Processing** | Il broker emette `broadcast(propose(lend(Patient, ReqWard, N, D, R)))`: la primitiva FIPA `propose` fa scattare l'handler `on_proposal` in **ogni** reparto. Ciascun reparto valuta con `checkRRT` e risponde **obbligatoriamente**: `propose(bid(Patient, Me, Costo))` se può cedere, `refuse(lend(Patient, Me))` altrimenti. **Nessuna risorsa viene impegnata in fase di offerta.** Alla scadenza (`cfp_open`, 3 tick) il broker ordina le offerte e invia `accept_proposal` al vincitore e `reject_proposal` a tutti gli altri. Solo il vincitore, ricevuto l'`accept_proposal`, ri-verifica la disponibilità e **scala** il personale. |
+| **Funzione di costo** | L'offerta è la **capacità residua** del reparto dopo l'ipotetico prestito (somma del personale che gli resterebbe). Vince l'offerta più alta: il reparto meno impattato. È una realizzazione parziale di **OR-S4** (il prestatore che si svuoterebbe di più perde la gara). |
+| **Garanzie** | **OR-L2**: ogni reparto risponde sempre, con un'offerta o con un rifiuto esplicito. Se nessuno offre, il broker arma un backoff e riapre la gara. Se il vincitore non conferma entro `awaiting_lending` (5 tick), la gara viene riaperta. |
+
+*Implementazione*: `open_cfpA` → `broadcast(propose(lend(...)))` → `on_proposal(lend(...))` nei ward → `on_proposal(bid(...))` / `refuseE` nel broker → `cfp_deadlineI` → `accept_proposal` / `reject_proposal` → `accept_proposalE` nel vincitore
 
 ---
 
@@ -222,14 +225,14 @@ Ogni protocollo è descritto con la *protocol definition* GAIA:
 
 | | |
 |---|---|
-| **Purpose** | Comunicare esplicitamente al broker che il reparto interpellato **non può** cedere il personale richiesto, così da non fargli attendere il timeout |
+| **Purpose** | Comunicare esplicitamente al broker che il reparto **non può** cedere il personale richiesto |
 | **Initiator** | HRLender |
 | **Responder** | HRBroker |
-| **Inputs** | `RequestingWard`, `Patient`, `LendingWard` (mittente del rifiuto) |
-| **Outputs** | `pending_req_timer(RequestingWard, LendingWard, Patient, _)` cancellato presso il broker; avanzamento al reparto successivo o backoff di ri-giro |
-| **Processing** | Emesso dal ramo `else` di *EvaluateRequest* quando `checkRRT` rileva un deficit. La tripla `(RequestingWard, Patient, LendingWard)` correla univocamente il rifiuto al timer pendente (chiavi: `From` + `Dest` + `Patient`). Realizza **OR-L2**. |
+| **Inputs** | `Patient`, `LendingWard` |
+| **Outputs** | il reparto è escluso dalla gara in corso; se nessuno offre, il broker passa al backoff |
+| **Processing** | Emesso con la primitiva FIPA `refuse(lend(Patient, Me))` dal ramo `else` della valutazione in `on_proposal`, e anche dal vincitore che, all'`accept_proposal`, non abbia più le risorse (stato cambiato nel frattempo). Realizza **OR-L2**. |
 
-*Implementazione*: `human_resource_requestE` (ramo else) → `human_resource_refuseE` nel broker → `LogEvent`
+*Implementazione*: `on_proposal(lend(...))` (ramo else) → `refuseE` nel broker → `LogEvent`
 
 ---
 
@@ -305,9 +308,9 @@ Si riportano gli schemi dei due ruoli esito del raffinamento di §3; la sintesi 
 | | |
 |---|---|
 | **Description** | Valuta le richieste di personale provenienti da altri reparti e, se compatibili con la propria sicurezza operativa, cede il personale richiesto, per riaverlo a emergenza conclusa. |
-| **Protocols and Activities** | *EvaluateRequest*, *DeductStaff*, *RestoreStaff*, `HRProposal`, `HRLending`, `HRRefuse`, `HRRestitution`, `LogEvent` |
+| **Protocols and Activities** | *EvaluateBid*, *DeductStaff*, *RestoreStaff*, `CallForProposals`, `HRLending`, `HRRefuse`, `HRRestitution`, `LogEvent` |
 | **Permissions** | **changes** `staff_pool(self)` · reads `ward_registry` · reads/changes `lended_hr` |
-| **Responsibilities — Liveness** | **HRLender** = (`HRProposal` . *EvaluateRequest* . (`HRLending` . *DeductStaff* . `HRRestitution` . *RestoreStaff* \| `HRRefuse`))ω |
+| **Responsibilities — Liveness** | **HRLender** = (`CallForProposals` . *EvaluateBid* . (*Bid* . [`HRLending` . *DeductStaff* . `HRRestitution` . *RestoreStaff*] \| `HRRefuse`))ω |
 | **Responsibilities — Safety** | • ⚠️ **richiesto, non implementato**: prestare ⟹ `staff_pool(self)` resta ≥ RRT minimo di riserva **[OR-S4]**<br>• ✅ *EvaluateRequest* produce **sempre** una risposta, accettazione (`HRLending`) o rifiuto esplicito (`HRRefuse`) **[OR-L2]**<br>• il personale ceduto è registrato in `lended_hr` ✅ |
 
 > Le voci "richiesto, non implementato" **non sono opinioni**: sono le safety responsibility che
@@ -345,8 +348,9 @@ punto singolo di guasto, e la mediazione **raddoppia i salti** di ogni messaggio
 | **AllocateRRT** | RRTManager | `Deficit = ∅`, `staff_pool` | `rrt_assigned(P)` | `staff_pool ≥ rrt_format` | `staff_pool' = staff_pool − rrt_format`; `rrt_assigned(P)` |
 | **RequestExternalStaff** | RRTManager | `Deficit ≠ ∅` | `HRRequest` al broker | urgenza aperta, RRT non assegnabile | `waiting_hr(P)`; il broker ha la richiesta |
 | **ReleaseRRT** | RRTManager | `rrt_assigned(P)`, timer scaduto | `staff_pool` incrementato | emergenza conclusa | `staff_pool' = staff_pool + rrt_format`; `¬rrt_assigned(P)` |
-| **BrokerRequest** | HRBroker | `HRRequest`, `ward_registry` | `HRProposal` a un reparto | richiesta registrata | un reparto è stato interpellato; timer avviato |
-| **EvaluateLendingRequest** | HRLender | `HRProposal`, `staff_pool(self)` | `HRLending` **oppure** `HRRefuse` | — | ✅ post-condizione "risposta emessa in ogni caso" **garantita**: deficit ⟹ `HRRefuse` |
+| **BrokerRequest** | HRBroker | `HRRequest`, `known_wards` | `CallForProposals` in broadcast | richiesta registrata | **tutti** i reparti sono stati interpellati; gara aperta con deadline |
+| **EvaluateBid** | HRLender | `CallForProposals`, `staff_pool(self)` | `propose(bid(Costo))` **oppure** `refuse` | — | ✅ risposta emessa in ogni caso; **nessuna risorsa impegnata** in fase di offerta |
+| **AwardContract** | HRBroker | offerte raccolte alla deadline | `accept_proposal` al migliore, `reject_proposal` agli altri | almeno un'offerta | il vincitore è l'unico autorizzato a scalare il personale |
 | **DeductStaff** | HRLender | `HRLending` accettato | `staff_pool` decrementato | `staff_pool ≥ richiesta` | `staff_pool' = staff_pool − richiesta`; `lended_hr` aggiornato |
 | **RestoreStaff** | HRLender | `HRRestitution` | `staff_pool` ripristinato | esiste un prestito verso quel reparto | `staff_pool' = staff_pool + prestito` **[OR-S1]** |
 | **RecordEvent** | EventRecorder | evento + parametri | riga in `event_log` | — | evento persistito con timestamp **[OR-L3]** |
@@ -389,16 +393,16 @@ urgenza compare per prima fra i belief, non quello che attende da più tempo. Co
 Il difetto è **strutturale** e verificabile leggendo la guardia: non esiste alcuna coda dei
 pazienti in attesa. È l'oggetto dell'estensione **E1** (§9).
 
-**Latenze misurate** su `baseline_dali2.log` (12.4 min, configurazione standard, 67 emergenze):
+**Latenze misurate** su `baseline_dali2.log` (14.5 min, 4 reparti, 7 pazienti, 132 emergenze):
 
 | Caso | Latenza |
 |---|---|
 | Risorse interne sufficienti | **~0 s** (al pavimento della risoluzione: timestamp a 1 s) |
-| Necessario prestito esterno | **~3 s** (n=3) |
+| Necessario prestito esterno | **~4 s** (n=12) |
 
-> Il campione dei casi con prestito è piccolo: con due soli reparti il prestito richiede due
-> emergenze simultanee nello stesso reparto. Per confronti statisticamente solidi sulle estensioni
-> serve una configurazione dedicata con più reparti e più pazienti.
+> Con quattro reparti ogni gara raccoglie offerte da **tutti** i potenziali prestatori in un solo
+> round (34 offerte su 12 gare) e aggiudica al meno impattato. Il numero di round non cresce col
+> numero di reparti: è il vantaggio strutturale del Contract Net sull'inoltro sequenziale.
 
 ---
 
@@ -419,9 +423,9 @@ Ogni estensione è la **rimozione di una violazione documentata**, non un'aggiun
 **Metrica**: scomparsa dei casi di scavalcamento; riduzione delle `HRRequest` inutili (una
 richiesta esterna in meno per ogni caso oggi mal gestito).
 
-### E2 — Contract Net Protocol *(risolve OR-L2, migliora OR-L4)*
+### E2 — Contract Net Protocol ✅ *implementata (risolve OR-L2, migliora OR-L4)*
 
-Sostituisce `HRProposal` (inoltro sequenziale) con il protocollo FIPA standard.
+Ha sostituito l'inoltro sequenziale con il protocollo FIPA standard. Vedi `CallForProposals` in §5.
 
 **Nuovo Interactions Model:**
 
@@ -441,10 +445,11 @@ Sostituisce `HRProposal` (inoltro sequenziale) con il protocollo FIPA standard.
 soddisfatta (risposta sempre emessa); (c) **selezione del prestatore migliore**, non del primo
 interpellato.
 
-**Costo implementativo contenuto**: le performative necessarie (`propose`, `refuse`,
-`accept_proposal`, `reject_proposal`) sono **già dichiarate** in `conf/communication.con`.
-
-**Metrica**: latenza media dei casi con prestito, prima vs dopo. Atteso: da 7–13 s a ~2–4 s.
+**Esito misurato**: con **due** reparti la latenza dei casi con prestito non migliora in modo
+significativo (era già ~3 s: un solo reparto interpellabile, quindi un solo round anche prima). Il
+guadagno strutturale è sul **numero di reparti**: l'inoltro sequenziale cresce linearmente con *m*,
+il broadcast no. Verificato a 3 reparti: la gara raccoglie offerte da entrambi i potenziali
+prestatori nello stesso round e aggiudica al meno impattato.
 
 ### E3 — Riserva di sicurezza *(risolve OR-S4)* — opzionale, costo minimo
 
@@ -465,6 +470,8 @@ resta in grado di coprire almeno una propria emergenza. Poche righe, ma chiude u
 | Agente | dichiarazione `:- agent(<nome>, ...)` nel file unico; naming uniforme minuscolo (`ward_<reparto>`, `health_sensor_<reparto>_<paziente>`, `hr_coordinator`, `logger`) |
 | Identità di routing | belief `my_name(<nome_agente>)` (es. `ward_cardiology`), usato come identità nei messaggi verso altri agenti — **distinto** dal belief semantico `my_ward(<reparto>)` (es. `cardiology`), riservato a log e futura logica di triage |
 | Protocollo | `send(Dest, contenuto)` → `contenutoE(...)` nel destinatario (il suffisso `E` si stacca nel match) |
+| Protocollo FIPA | primitive del framework invece di messaggi generici: `propose(A)` (fa scattare `on_proposal(A)` nel ricevente), `refuse(C)`, `accept_proposal(To,A)`, `reject_proposal(To,A)`, `inform(C)`; `broadcast(C)` per la solicitation a tutti |
+| Filtro di comunicazione | `told(_, Pattern, Priorita')` — ammette solo i messaggi previsti e li **ordina per priorità** in ingresso (le richieste di soccorso prima delle offerte, le offerte prima delle restituzioni) |
 | Attività (interna) | evento interno `eventoI :> Corpo.` con la **guardia in testa al corpo** (via `believes/1`) + configurazione `internal_event(Ev, Period, Repetition, StartCond, StopCond)` |
 | Permission (*changes*) | `assert_belief(Fact)` / `retract_belief(Fact)`; query di stato via `believes/1` (ontology-aware) |
 | Helper (attività pura) | `helper(Head) :- Body.`, invocato come `helper(...)` nei corpi, con la ricorsione anch'essa avvolta. ⚠️ Le clausole Prolog nude (`foo(...) :- Body.`) **non vengono caricate** dal loader (finiscono nel catch-all *"ignoring unrecognized term"*; i fatti-caso-base sono mal-registrati come belief). La forma `helper/1` è obbligatoria. |
@@ -485,14 +492,16 @@ resta in grado di coprire almeno una propria emergenza. Poche righe, ma chiude u
 
 | Elemento | Realizzazione DALI2 |
 |---|---|
-| Eventi esterni (E) | `human_resource_requestE/8`, `human_resource_lendingE/3`, `human_resource_refuseE/3`, `human_resource_restitutionE/6`, `stop_send_reqE/2`, `shutdownE` |
-| Eventi interni (I) | `send_req_to_wardsI` (inoltro sequenziale), `sending_tickI` (timeout della richiesta inoltrata), `timeout_tickI` (backoff di ri-giro) — tutti con **guardia in testa al corpo** + `internal_event/5` |
-| Helper | `helper(select_needy/2)`, `helper(get_value/4)`, `helper(send_req/3)` |
+| Eventi esterni (E) | `human_resource_requestE/8`, `refuseE/1` (FIPA), `human_resource_lendingE/3`, `human_resource_restitutionE/6`, `stop_send_reqE/2`, `shutdownE` |
+| Eventi interni (I) | `cfp_deadlineI` (scadenza della gara e aggiudicazione), `award_timeoutI` (il vincitore non conferma), `timeout_tickI` (backoff e riapertura) — tutti con **guardia in testa al corpo** + `internal_event/5` |
+| Handler di proposta | `on_proposal(bid(Patient, Ward, Costo))` — raccoglie le offerte della gara |
+| Azioni (A) | `open_cfpA/5` — azzera lo stato della gara precedente e lancia il `broadcast(propose(lend(...)))` |
+| Helper | `helper(select_needy/2)`, `helper(get_value/4)`, `helper(reject_losers/3)` |
 | **`hr_requests/1`** — struttura dati centrale | **Belief a struttura-singola-mutabile**: lista `[Ward-[Paziente-Deficit, ...], ...]`, con `Ward` = **nome-agente**. Letta da tutti gli eventi; **4 soli siti di scrittura**: `requestE`, `lendingE`, `restitutionE`, `stop_send_reqE`. |
-| ⚠️ Vincolo retract-prima-di-assert | Su **tutti e 4** i siti: `retract_belief(hr_requests(...))` immediatamente seguito da `assert_belief(hr_requests(...))`. Poiché `assert_belief` è `assertz` (accoda, non deduplica), saltare un retract lascerebbe due belief e `believes/1` restituirebbe lo **stale** → reintroduzione silenziosa del bug **#4**. |
-| Anagrafica reparti | `believes(known_wards([ward_<nome>, ...]))` **iniettato dal generatore** (era `wards/1` letto dal file `reparti`). Contiene **nomi-agente** (identità di routing), non nomi-reparto: coerente con `my_name` dei ward, ed elimina l'`atom_concat('Ward_', ...)` dell'originale. |
-| Fix preservati | **#3** `sended_req(From, Patient)` con entrambi gli argomenti ground (in `helper(send_req/3)`); **#4** `New_global` calcolata a livello **globale** in `restitutionE`; **#8** entry del paziente rimossa da `hr_requests` **al momento del prestito** (`lendingE`) |
-| **OR-L2** (rifiuto esplicito) | **Verificata a runtime**: `[REFUSE] not enough HR` → `human_resource_refuse/3` → il broker cancella subito `pending_req_timer` e passa al backoff (`emergency_timer`, `timeout_tickI`) **senza attendere la scadenza del timeout**. |
+| ⚠️ Vincolo retract-prima-di-assert | Su **tutti e 4** i siti: `retract_belief(hr_requests(...))` immediatamente seguito da `assert_belief(hr_requests(...))`. Poiché `assert_belief` è `assertz` (accoda, non deduplica), saltare un retract lascerebbe due belief e `believes/1` restituirebbe lo **stale** → corruzione silenziosa della struttura dati. |
+| Anagrafica reparti | `believes(known_wards([ward_<nome>, ...]))` **iniettato dal generatore** (era `wards/1` letto dal file `reparti`). Contiene **nomi-agente** (identità di routing), non nomi-reparto: coerente con `my_name` dei ward, ed evita di dover costruire i destinatari con manipolazione di stringhe. |
+| Stato della gara | `cfp_open(Patient, ReqWard, Deadline)`, `bid(Patient, Ward, Costo)`, `awaiting_lending(Patient, ReqWard, Deadline)` — belief-insieme, azzerati all'apertura di ogni nuova gara |
+| **OR-L2** (risposta garantita) | **Verificata a runtime**: ogni reparto risponde al `cfp` con `propose(bid(...))` o `refuse(...)`; se nessuno offre il broker passa al backoff, se il vincitore non conferma interviene `award_timeoutI`. Nessuna attesa muta. |
 
 ### Limite noto — eventi interni 1/ciclo (serialità sotto carico concorrente)
 

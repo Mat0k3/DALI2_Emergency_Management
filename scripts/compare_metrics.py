@@ -35,9 +35,12 @@ RE_RESTORE  = re.compile(r"after restore \[([^\]]*)\]")
 RE_RELEASE  = re.compile(r"equipe after rrt release: \[([^\]]*)\]")
 RE_WAIT_ADD = re.compile(r"Belief added: waiting_hr\((\w+)\)")
 RE_WAIT_REM = re.compile(r"Belief removed: waiting_hr\((\w+)\)")
-RE_DEFURG   = re.compile(r"Sent to logger: log_event\(def_urgency,\w+,\[(\w+),")
-RE_REFUSE   = re.compile(r"\[REFUSE\] not enough HR for patient (\w+)")
+RE_DEFURG   = re.compile(r"Sent to logger: (?:inform\()?log_event\(def_urgency,\w+,\[(\w+),")
+RE_REFUSE   = re.compile(r"\[REFUSE\] (\w+) non puo' prestare per il paziente (\w+)")
 RE_ENDEMERG = re.compile(r"\[END EMERGENCY\] Releasing RRT for patient (\w+)")
+RE_CFP      = re.compile(r"\[CFP\] call for proposals")
+RE_BID      = re.compile(r"\[BID\] (\w+) offre")
+RE_AWARD    = re.compile(r"\[AWARD\] (\w+) vince")
 
 
 def to_secs(ts):
@@ -62,6 +65,7 @@ def parse_equipe(s):
 def parse_log(path):
     urgencies, takens, hr_reqs = [], [], []
     lended = restitutions = refuses = end_emergencies = 0
+    cfps = bids = awards = 0
     urg_types = {}                       # high_hr / low_o2 -> conteggio
     equipe_seen = {}                     # ward -> [dict equipe, ...]
     restores = []                        # (ward, dict equipe)
@@ -95,6 +99,12 @@ def parse_log(path):
             restitutions += 1
         elif RE_REFUSE.search(rest):
             refuses += 1
+        elif RE_CFP.search(rest):
+            cfps += 1
+        elif RE_BID.search(rest):
+            bids += 1
+        elif RE_AWARD.search(rest):
+            awards += 1
         elif RE_ENDEMERG.search(rest):
             end_emergencies += 1
         elif (g := RE_DEFURG.search(rest)):
@@ -159,6 +169,9 @@ def parse_log(path):
         "loan_cycles": min(lended, restitutions),
         "loan_unbalanced": lended != restitutions,
         "refuses": refuses,
+        "cfps": cfps,
+        "bids": bids,
+        "awards": awards,
         "baselines": baselines,
         "returns_to_base": returns_to_base,
         "negatives": negatives,
@@ -192,6 +205,8 @@ def rows(m):
         ("(c) cicli prestito completi", f"{m['loan_cycles']}  (lended={m['lended']}, restit={m['restitutions']})"
                                         + ("  !! SBILANCIATI" if m["loan_unbalanced"] else "")),
         ("    rifiuti espliciti",       str(m["refuses"])),
+        ("    contract net cfp/offerte/aggiudicazioni",
+                                        f"{m['cfps']} / {m['bids']} / {m['awards']}"),
         ("(b) conservazione OR-S1",     "OK" if m["conservation_ok"] else "!! VIOLATA"),
         ("(d) appesi in waiting_hr",    ("0 OK" if not m["hanging"] else f"!! {len(m['hanging'])}: {', '.join(m['hanging'])}")),
         ("(e) mix emergenze",           fmt_mix(m["mix"])),

@@ -1,3 +1,5 @@
-% pattern -> ward(patient_ward, list_number_equipe) equipe in this order-> 'nurses','doctors','resuscitators'
+% pattern -> reparto(nome_reparto, [nurses, doctors, resuscitators])
 reparto(cardiology, [4, 2, 2]).
 reparto(surgery, [2, 1, 1]).
+reparto(icu, [4, 2, 2]).
+reparto(pediatrics, [2, 1, 1]).

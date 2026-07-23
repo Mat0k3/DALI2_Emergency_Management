@@ -1,10 +1,10 @@
 %% ============================================================
 %% LOGGER - blocco singleton
 %% ============================================================
-%% Registro centralizzato: riceve log_event/3 da ward e coordinator.
+%% Registro centralizzato. Riceve gli eventi tramite la primitiva FIPA inform.
 %% ============================================================
 %%===BODY===
 :- agent(logger, [cycle(1)]).
 
-log_eventE(Type, Source, Data) :>
+informE(log_event(Type, Source, Data)) :>
     log("LOG [~w] from ~w: ~w", [Type, Source, Data]).

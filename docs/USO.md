@@ -79,11 +79,11 @@ Il `--build` serve solo la **prima volta** (o dopo modifiche al `Dockerfile`). P
 
 **Web UI:** <http://localhost:8080> — dashboard, log viewer, message sender, agent inspector.
 
-Con la configurazione di default partono **8 agenti**:
+Con la configurazione di default partono **14 agenti**:
 
 ```
-ward_cardiology · ward_surgery
-health_sensor_surgery_p5 · health_sensor_surgery_p2 · health_sensor_cardiology_p1
+ward_cardiology · ward_surgery · ward_icu · ward_pediatrics
+health_sensor_<reparto>_<paziente>   (7 istanze)
 hr_coordinator · values_simulator · logger
 ```
 
@@ -152,8 +152,11 @@ Le righe che segnalano gli eventi importanti:
 | `[OK] RRT regularly assigned to patient: p2` | personale interno sufficiente → nessun aiuto esterno |
 | `[WARN] Insufficient HR: [need(Nurses,2),...]` | ⚠️ **il caso interessante**: parte la richiesta esterna |
 | `====== Request for HR for patient: p2 from ward: ward_surgery ======` | il coordinatore ha ricevuto la richiesta |
-| `[REFUSE] not enough HR for patient p2` | il reparto interpellato **rifiuta esplicitamente** |
-| `===== HR lended by Ward: ward_cardiology to ward_surgery =====` | un reparto ha prestato personale |
+| `[CFP] call for proposals per il paziente p2` | il coordinatore apre la gara (broadcast a tutti i reparti) |
+| `[BID] ward_icu offre capacita' residua 4 per paziente p2` | un reparto fa un'offerta |
+| `[REFUSE] ward_X non puo' prestare per il paziente p2` | un reparto **rifiuta esplicitamente** |
+| `[AWARD] ward_cardiology vince la gara per il paziente p2` | aggiudicazione all'offerta migliore |
+| `===== HR lended by Ward: ward_cardiology to ward_surgery =====` | il vincitore presta il personale |
 | `=== taking_charge_emergency START === patient: p2` | emergenza presa in carico (il sensore smette di allarmare) |
 | `[TICK] Patient p2 remaining: 5` | countdown della durata dell'emergenza |
 | `[END EMERGENCY] Releasing RRT for patient p2` | emergenza chiusa, RRT rilasciato |
@@ -170,7 +173,7 @@ python scripts/compare_metrics.py baseline_dali2.log nuovo_run.log   # confronto
 Calcola latenza (interna vs con prestito), conservazione delle risorse, cicli di prestito
 completati, pazienti appesi in `waiting_hr` (deve essere **0**) e mix delle emergenze.
 
-`baseline_dali2.log` è la run di riferimento (12.4 minuti, configurazione standard);
+`baseline_dali2.log` è la run di riferimento (14.5 minuti, configurazione standard);
 sta **fuori** da `examples/` proprio per non essere toccata dalle rigenerazioni.
 
 ### 7.4 Cosa deve mostrare una run sana
@@ -187,14 +190,16 @@ sta **fuori** da `examples/` proprio per non essere toccata dalle rigenerazioni.
 
 Con la configurazione di default `cardiology` **non chiederà quasi mai aiuto**:
 
-| Reparto | Équipe (N/D/R) | Pazienti | RRT richiesto |
+| Reparto | Équipe (N/D/R) | Pazienti | Ruolo tipico nella gara |
 |---|---|---|---|
-| `cardiology` | **4 / 2 / 2** | p1 | 2 / 1 / 1 |
-| `surgery` | **2 / 1 / 1** | p2, p5 | 2 / 1 / 1 |
+| `cardiology` | **4 / 2 / 2** | p1, p3 | offerente |
+| `surgery` | **2 / 1 / 1** | p2, p5 | richiedente |
+| `icu` | **4 / 2 / 2** | p4 | offerente |
+| `pediatrics` | **2 / 1 / 1** | p6, p7 | richiedente |
 
-Cardiology ha un solo paziente e personale doppio → autosufficiente.
-**Surgery ha il personale esatto per una sola emergenza**: il prestito scatta solo quando p2 e p5
-vanno in crisi *contemporaneamente*.
+I reparti capienti (4/2/2) sono i tipici offerenti; quelli con l'organico esatto per un solo RRT
+(2/1/1) diventano richiedenti appena hanno due emergenze insieme. Con due richiedenti indipendenti
+si osservano anche **gare concorrenti** su pazienti diversi.
 
 ### Forzare il prestito
 
@@ -203,16 +208,20 @@ vanno in crisi *contemporaneamente*.
 reparto(surgery, [2, 1, 0]).   % zero rianimatori -> ogni emergenza richiede aiuto esterno
 ```
 
-### Forzare il rifiuto
+### Forzare il rifiuto e la gara deserta
+
+Un reparto sotto il RRT non può prestare: alla gara risponde con un **rifiuto esplicito**.
 
 ```prolog
-% config/reparti
-reparto(cardiology, [1, 1, 1]).   % sotto il RRT 2/1/1 -> non puo' MAI prestare
+% config/reparti — porta TUTTI i potenziali prestatori sotto il RRT 2/1/1
+reparto(cardiology, [1, 1, 1]).
+reparto(icu,        [1, 1, 1]).
 ```
 
-Nel log comparirà `[REFUSE] not enough HR for patient p1`, seguito da
-`No other Ward to send requests` e dal backoff (`timeout_tick` 10→1) — **senza** attendere la
-scadenza del `pending_req_timer`: è il comportamento **OR-L2**.
+Nel log comparirà `[REFUSE] <reparto> non puo' prestare per il paziente pX` (**OR-L2**: la risposta
+è esplicita, non un silenzio). Se **nessun** reparto offre, la gara si chiude deserta
+(`[CFP CLOSED] nessuna offerta`) e parte il backoff (`timeout_tick`), che dopo qualche tick
+**riapre la gara** — senza mai lasciare il paziente appeso.
 
 ### Aggiungere pazienti o reparti
 
