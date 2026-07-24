@@ -454,23 +454,42 @@ The metrics must report **conservation OR-S1 = OK** and **0 patients stuck in `w
 
 ### Screenshots
 
-> The images below are the exam deliverable — capture them from a live run at
-> <http://localhost:8080> and save them under `docs/img/` with the names used here.
+**The running system — Web UI**
 
-<!-- CAPTURE: the dashboard with all 14 agents listed and active (green). Whole page. -->
+The dashboard at <http://localhost:8080> lists the 14 agents generated from the default
+configuration, with the unified live log and the panel to inject events by hand.
+
 ![Dashboard — 14 agents running](docs/img/01-dashboard.png)
 
-<!-- CAPTURE: the log viewer filtered on `hr_coordinator`, showing ONE full Contract Net contest:
-     the [CFP] line, several [BID] lines from different wards, the [AWARD] line, then HR lended. -->
-![Contract Net contest in the log viewer](docs/img/02-contract-net-log.png)
+**Manual test through the Web UI**
 
-<!-- CAPTURE: the agent inspector on a ward (e.g. ward_surgery), showing its beliefs —
-     ward_equipe, urgency, rrt_assigned — while an emergency is in progress. -->
-![Agent inspector — a ward's beliefs](docs/img/03-agent-inspector-ward.png)
+Any event can be injected into any agent from the *Send Event* panel — here a critical
+SpO₂ reading is pushed straight into a patient's sensor:
 
-<!-- CAPTURE: the terminal with the output of `python scripts/compare_metrics.py baseline_dali2.log`
-     (emergencies 132/132, conservation OK, contract net 12/34/12, 0 stuck). -->
-![Metrics on the reference run](docs/img/04-metrics.png)
+![Send Event — injecting new_oo(p1,80)](docs/img/02-send-event.png)
+
+The injected reading triggers the full local cycle: the sensor detects the value below the
+threshold, alarms its ward, the ward registers the urgency, assigns the RRT and takes the
+emergency in charge; at timer expiry the RRT is released and the sensor resumes monitoring.
+
+![Emergency life cycle from an injected event](docs/img/03-emergency-cycle.png)
+
+**Contract Net — a contest with real competition**
+
+When a ward cannot cover an emergency with its own staff it asks the broker, which
+`broadcast`s a call for proposals to **all** wards at once:
+
+![Call for proposals broadcast to every ward](docs/img/04-contract-net-cfp.png)
+
+Every ward answers with a bid (its residual capacity if it lent) or a refuse; at the deadline
+the broker awards to the best bidder with `accept_proposal` and rejects the others with
+`reject_proposal`. Here `ward_icu` wins with residual capacity 4 against two wards bidding 0:
+
+![Bids, award and rejections](docs/img/05-contract-net-award.png)
+
+**Metrics on the reference run**
+
+![Metrics — compare_metrics.py on baseline_dali2.log](docs/img/06-metrics.png)
 
 ---
 

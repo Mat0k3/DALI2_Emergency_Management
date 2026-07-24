@@ -1,17 +1,25 @@
 # Screenshots
 
-Immagini richieste per la consegna d'esame. Catturale da un run dal vivo
-(`docker compose up`, poi <http://localhost:8080>) e salvale qui **con questi nomi esatti**,
-così i link nel README di progetto funzionano.
+Immagini usate nel `README.md` di progetto. Salvale qui **con questi nomi esatti**, così i link
+funzionano.
 
-| File | Cosa catturare |
+| File | Cosa mostra |
 |---|---|
-| `01-dashboard.png` | La **dashboard** con tutti i **14 agenti** elencati e attivi (pallino verde). Pagina intera. |
-| `02-contract-net-log.png` | Il **log viewer** filtrato su `hr_coordinator`, con **una gara Contract Net completa**: la riga `[CFP]`, più righe `[BID]` da reparti diversi, la riga `[AWARD]`, poi `HR lended`. |
-| `03-agent-inspector-ward.png` | L'**agent inspector** su un ward (es. `ward_surgery`), che mostra i suoi belief — `ward_equipe`, `urgency`, `rrt_assigned` — mentre un'emergenza è in corso. |
-| `04-metrics.png` | Il **terminale** con l'output di `python scripts/compare_metrics.py baseline_dali2.log` (132/132 emergenze, conservazione OK, contract net 12/34/12, 0 appesi). |
+| `01-dashboard.png` | Web UI: dashboard con i **14 agenti attivi**, log unificato in tempo reale, pannelli laterali. |
+| `02-send-event.png` | Web UI: pannello **Send Event** con l'iniezione manuale `new_oo(p1,80)` verso `health_sensor_cardiology_p1`. |
+| `03-emergency-cycle.png` | Log: il **ciclo completo** innescato dall'evento iniettato — sensore sotto soglia → `alarm` → `def_urgency` → RRT assegnato → `taking_charge_emergency` (ed eventualmente `END EMERGENCY`). |
+| `04-contract-net-cfp.png` | Log: personale interno insufficiente → `human_resource_request` → il broker apre la gara con `broadcast(propose(lend(...)))` a **tutti** i reparti. |
+| `05-contract-net-award.png` | Log: le **offerte** dei reparti (`[BID]` con capacità residua), l'**aggiudicazione** `[AWARD]` al migliore, e i `reject_proposal` agli altri. |
+| `06-metrics.png` | Terminale: output di `python scripts/compare_metrics.py baseline_dali2.log`. |
 
-Suggerimento: lascia girare il sistema qualche minuto prima di catturare `02`, così sei sicuro
-che una gara con **più offerenti** sia già avvenuta (serve un reparto 2/1/1 con due emergenze
-insieme). Se non compare, forza il prestito abbassando l'équipe di `surgery` in `config/reparti`
-(vedi `docs/USO.md §8`) e rigenera.
+## Note
+
+- `03` e `05` sono le due immagini più informative: la prima mostra il ciclo di un'emergenza
+  end-to-end, la seconda la **competizione reale** fra offerenti (è ciò che distingue il Contract
+  Net da un semplice inoltro).
+- Per catturare `04`/`05` serve che un reparto 2/1/1 abbia **due emergenze insieme**. Se non
+  succede spontaneamente, forza il prestito abbassando l'équipe in `config/reparti`
+  (vedi `docs/USO.md §8`) e rigenera.
+- Opzionali, se vuoi arricchire: la chiusura del prestito (`human_resource_lending` →
+  `human_resource_reply` → `agree`), l'elenco degli agenti nel filtro del log, o l'agent inspector
+  con i belief di un ward.
