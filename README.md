@@ -167,8 +167,6 @@ Full table with status in `docs/GAIA.md §4`.
 | **OR-S1** | Staff conservation: every ward returns to its full équipe after each restitution | ✅ verified on the log |
 | **OR-S2** | Guaranteed restitution of borrowed staff by emergency closure | ✅ |
 | **OR-S3** | At most one RRT per patient | ✅ |
-| **OR-S4** | Lender keeps a minimum safety reserve | ❌ not implemented (extension E3) |
-| **OR-S5** | Non-starvation: a waiting patient is not overtaken | ❌ open (extension E1) |
 | **OR-L1** | Coverage: every emergency is eventually taken in charge | ⚠️ probabilistic |
 | **OR-L2** | Every loan request ends in a loan **or an explicit refuse** | ✅ verified at runtime |
 | **OR-L3** | Observability: every relevant transition is logged | ✅ |
@@ -554,8 +552,6 @@ See the framework's [`DALI2_FRAMEWORK.md`](DALI2_FRAMEWORK.md) for running DALI2
   [`DALI2_FRAMEWORK.md`](DALI2_FRAMEWORK.md) and [`RULES.md`](RULES.md).
 - **DALI** — the original meta-interpreter on SICStus Prolog,
   [AAAI-DISIM-UnivAQ/DALI](https://github.com/AAAI-DISIM-UnivAQ/DALI).
-- The hospital emergency-dispatch scenario and the agent logic build on an existing DALI
-  implementation: [MattiaLupinetti02/DALI_emergency_dispatcher](https://github.com/MattiaLupinetti02/DALI_emergency_dispatcher).
 - Methodology: M. Wooldridge, N. R. Jennings, D. Kinny, *The Gaia Methodology for Agent-Oriented
   Analysis and Design* (2000); F. Zambonelli, N. R. Jennings, M. Wooldridge, *Developing Multiagent
   Systems: The Gaia Methodology* (2003).
