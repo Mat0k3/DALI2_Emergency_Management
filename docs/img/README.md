@@ -1,25 +1,24 @@
 # Screenshots
 
-Immagini usate nel `README.md` di progetto. Salvale qui **con questi nomi esatti**, così i link
-funzionano.
+Images used in the project `README.md`. Save them here **with these exact names**, so the links
+keep working.
 
-| File | Cosa mostra |
+| File | What it shows |
 |---|---|
-| `01-dashboard.png` | Web UI: dashboard con i **14 agenti attivi**, log unificato in tempo reale, pannelli laterali. |
-| `02-send-event.png` | Web UI: pannello **Send Event** con l'iniezione manuale `new_oo(p1,80)` verso `health_sensor_cardiology_p1`. |
-| `03-emergency-cycle.png` | Log: il **ciclo completo** innescato dall'evento iniettato — sensore sotto soglia → `alarm` → `def_urgency` → RRT assegnato → `taking_charge_emergency` (ed eventualmente `END EMERGENCY`). |
-| `04-contract-net-cfp.png` | Log: personale interno insufficiente → `human_resource_request` → il broker apre la gara con `broadcast(propose(lend(...)))` a **tutti** i reparti. |
-| `05-contract-net-award.png` | Log: le **offerte** dei reparti (`[BID]` con capacità residua), l'**aggiudicazione** `[AWARD]` al migliore, e i `reject_proposal` agli altri. |
-| `06-metrics.png` | Terminale: output di `python scripts/compare_metrics.py baseline_dali2.log`. |
+| `01-dashboard.png` | Web UI: dashboard with the **14 active agents**, unified real-time log, side panels. |
+| `02-send-event.png` | Web UI: **Send Event** panel with the manual injection `new_oo(p1,80)` towards `health_sensor_cardiology_p1`. |
+| `03-emergency-cycle.png` | Log: the **full cycle** triggered by the injected event — sensor below threshold → `alarm` → `def_urgency` → RRT assigned → `taking_charge_emergency` (and possibly `END EMERGENCY`). |
+| `04-contract-net-cfp.png` | Log: insufficient internal staff → `human_resource_request` → the broker opens the contest with `broadcast(propose(lend(...)))` to **all** wards. |
+| `05-contract-net-award.png` | Log: the wards' **bids** (`[BID]` with residual capacity), the `[AWARD]` to the best one, and the `reject_proposal` messages to the others. |
+| `06-metrics.png` | Terminal: output of `python scripts/compare_metrics.py baseline_dali2.log`. |
 
-## Note
+## Notes
 
-- `03` e `05` sono le due immagini più informative: la prima mostra il ciclo di un'emergenza
-  end-to-end, la seconda la **competizione reale** fra offerenti (è ciò che distingue il Contract
-  Net da un semplice inoltro).
-- Per catturare `04`/`05` serve che un reparto 2/1/1 abbia **due emergenze insieme**. Se non
-  succede spontaneamente, forza il prestito abbassando l'équipe in `config/reparti`
-  (vedi `docs/USO.md §8`) e rigenera.
-- Opzionali, se vuoi arricchire: la chiusura del prestito (`human_resource_lending` →
-  `human_resource_reply` → `agree`), l'elenco degli agenti nel filtro del log, o l'agent inspector
-  con i belief di un ward.
+- `03` and `05` are the two most informative images: the first shows an emergency end-to-end, the
+  second the **real competition** between bidders (that is what distinguishes the Contract Net
+  from a plain forwarding scheme).
+- To capture `04`/`05` a 2/1/1 ward must have **two emergencies at once**. If it does not happen
+  on its own, force the loan by lowering the staff in `config/wards`
+  (see `docs/USAGE.md §8`) and regenerate.
+- Optional extras: the closing of the loan (`human_resource_lending` → `human_resource_reply` →
+  `agree`), the agent list in the log filter, or the agent inspector showing a ward's beliefs.

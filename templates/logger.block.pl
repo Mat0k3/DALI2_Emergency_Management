@@ -1,7 +1,7 @@
 %% ============================================================
 %% LOGGER - blocco singleton
 %% ============================================================
-%% Registro centralizzato. Riceve gli eventi tramite la primitiva FIPA inform.
+%% Centralised event log. Receives events through the FIPA inform primitive.
 %% ============================================================
 %%===BODY===
 :- agent(logger, [cycle(1)]).

@@ -1,4 +1,4 @@
-% pattern -> patient(nome_paziente, reparto_di_degenza)
+% pattern -> patient(patient_name, ward_of_stay)
 patient(p1,cardiology).
 patient(p3,cardiology).
 patient(p2,surgery).

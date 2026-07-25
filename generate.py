@@ -1,48 +1,48 @@
 #!/usr/bin/env python3
 """
-generate.py — espande i template DALI2 in examples/emergency_hospital.pl
+generate.py - expands the DALI2 templates into examples/emergency_hospital.pl
 
-Il generatore NON contiene logica DALI: fa solo (1) parsing di reparti/pazienti,
-(2) sostituzione di placeholder, (3) espansione e concatenazione dei template.
-La logica degli agenti vive nei file templates/*.pl: per cambiarla si modifica il
-template e si rigenera, MAI questo script.
+The generator contains NO DALI logic: it only (1) parses wards/patients,
+(2) substitutes placeholders, (3) expands and concatenates the templates.
+Agent logic lives in templates/*.pl: to change it, edit the template and
+regenerate - never this script.
 
-Deterministico: stesso input -> stesso output byte-identico (l'ordine dei blocchi
-segue l'ordine dei file di config; nessun dict influenza l'ordine di emissione).
+Deterministic: same input -> byte-identical output (block order follows the
+order of the config files; no dict influences the emission order).
 
-Uso:   python generate.py
+Usage:   python generate.py
 """
 
 import re
 import sys
 from pathlib import Path
 
-# --- percorsi (relativi alla root del progetto = cartella di questo file) ---
+# --- paths (relative to the project root = folder of this file) ---
 ROOT      = Path(__file__).resolve().parent
-REPARTI   = ROOT / "config" / "reparti"
-PAZIENTI  = ROOT / "config" / "pazienti"
+WARDS     = ROOT / "config" / "wards"
+PATIENTS  = ROOT / "config" / "patients"
 TEMPLATES = ROOT / "templates"
 OUTPUT    = ROOT / "examples" / "emergency_hospital.pl"
 
-STAFF       = ["Nurses", "Doctors", "Resuscitators"]  # ordine di reparti: [nurses, doctors, resuscitators]
-MARKER_LINE = "%%===BODY==="                          # riga-marcatore: doc sopra scartata, corpo sotto emesso
+STAFF       = ["Nurses", "Doctors", "Resuscitators"]  # order in config/wards: [nurses, doctors, resuscitators]
+MARKER_LINE = "%%===BODY==="                          # marker line: doc above is dropped, body below is emitted
 
-RE_REPARTO  = re.compile(r"^\s*reparto\(\s*(\w+)\s*,\s*\[\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\]\s*\)\s*\.\s*$")
-RE_PAZIENTE = re.compile(r"^\s*patient\(\s*(\w+)\s*,\s*(\w+)\s*\)\s*\.\s*$")
+RE_WARD     = re.compile(r"^\s*ward\(\s*(\w+)\s*,\s*\[\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\]\s*\)\s*\.\s*$")
+RE_PATIENT  = re.compile(r"^\s*patient\(\s*(\w+)\s*,\s*(\w+)\s*\)\s*\.\s*$")
 
 HEADER = """\
 %% ============================================================
-%% FILE GENERATO da generate.py  —  NON MODIFICARE A MANO
-%% Per cambiare la logica: modificare i template in templates/ e rigenerare:
+%% GENERATED FILE - produced by generate.py - DO NOT EDIT BY HAND
+%% To change the logic: edit the templates in templates/ and regenerate:
 %%     python generate.py
-%% Sorgenti di configurazione: config/reparti, config/pazienti
+%% Configuration sources: config/wards, config/patients
 %% ============================================================
 """
 
 
 def parse_config(path, regex, kind):
-    """Legge un file di config saltando righe vuote e commenti (%); applica la regex
-    a ogni riga significativa. Ritorna una lista di tuple, in ordine di file."""
+    """Reads a config file skipping blank lines and comments (%); applies the regex
+    to every significant line. Returns a list of tuples, in file order."""
     rows = []
     for n, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         line = raw.strip()
@@ -50,54 +50,54 @@ def parse_config(path, regex, kind):
             continue
         m = regex.match(line)
         if not m:
-            sys.exit(f"[generate.py] {path.name}:{n}: riga {kind} non riconosciuta: {raw!r}")
+            sys.exit(f"[generate.py] {path.name}:{n}: unrecognised {kind} line: {raw!r}")
         rows.append(m.groups())
     return rows
 
 
 def strip_doc(name, txt):
-    """Ritorna il corpo del template: tutto cio' che segue la riga-marcatore.
-    Il marcatore deve comparire come RIGA A SE' (match esatto dopo strip) ed
-    ESATTAMENTE una volta: cosi' un '%%===BODY===' dentro una stringa/commento
-    non viene mai scambiato per delimitatore. Fallisce forte in caso contrario."""
+    """Returns the template body: everything after the marker line.
+    The marker must appear as a LINE OF ITS OWN (exact match after strip) and
+    EXACTLY once, so that a '%%===BODY===' inside a string or comment is never
+    mistaken for the delimiter. Fails loudly otherwise."""
     lines = txt.splitlines(keepends=True)
     hits = [i for i, ln in enumerate(lines) if ln.strip() == MARKER_LINE]
     if len(hits) != 1:
-        sys.exit(f"[generate.py] {name}: atteso 1 marcatore '{MARKER_LINE}' su riga "
-                 f"propria, trovati {len(hits)}")
+        sys.exit(f"[generate.py] {name}: expected exactly 1 marker '{MARKER_LINE}' on its own "
+                 f"line, found {len(hits)}")
     return "".join(lines[hits[0] + 1:])
 
 
 def template_body(name):
-    """Legge un template e restituisce solo il corpo (dopo la riga-marcatore)."""
+    """Reads a template and returns only the body (after the marker line)."""
     return strip_doc(name, (TEMPLATES / name).read_text(encoding="utf-8"))
 
 
 def expand(body, mapping):
-    """Sostituisce {{KEY}} -> value; fallisce se restano placeholder non risolti."""
+    """Substitutes {{KEY}} -> value; fails if any placeholder is left unresolved."""
     for key, val in mapping.items():
         body = body.replace("{{" + key + "}}", val)
     leftover = re.findall(r"\{\{(\w+)\}\}", body)
     if leftover:
-        sys.exit(f"[generate.py] placeholder non risolti: {sorted(set(leftover))}")
+        sys.exit(f"[generate.py] unresolved placeholders: {sorted(set(leftover))}")
     return body
 
 
-def equipe_atom(nurses, doctors, resuscitators):
+def staff_atom(nurses, doctors, resuscitators):
     """[4,2,2] -> ['Nurses'-4,'Doctors'-2,'Resuscitators'-2]"""
     pairs = (f"'{name}'-{val}" for name, val in zip(STAFF, (nurses, doctors, resuscitators)))
     return "[" + ",".join(pairs) + "]"
 
 
 def main():
-    reparti  = parse_config(REPARTI, RE_REPARTO, "reparto")
-    pazienti = parse_config(PAZIENTI, RE_PAZIENTE, "patient")
+    wards    = parse_config(WARDS, RE_WARD, "ward")
+    patients = parse_config(PATIENTS, RE_PATIENT, "patient")
 
-    # validazione: ogni paziente deve appartenere a un reparto dichiarato
-    ward_names = {w for (w, *_ ) in reparti}
-    for (pid, ward) in pazienti:
+    # validation: every patient must belong to a declared ward
+    ward_names = {w for (w, *_ ) in wards}
+    for (pid, ward) in patients:
         if ward not in ward_names:
-            sys.exit(f"[generate.py] paziente {pid}: reparto '{ward}' assente in reparti")
+            sys.exit(f"[generate.py] patient {pid}: ward '{ward}' not declared in config/wards")
 
     ward_tpl   = template_body("ward.template.pl")
     sensor_tpl = template_body("health_sensor.template.pl")
@@ -105,57 +105,56 @@ def main():
 
     parts = [HEADER]
 
-    # 1) ward blocks — ordine di 'reparti'
-    for (w, n, d, r) in reparti:
+    # 1) ward blocks - in config/wards order
+    for (w, n, d, r) in wards:
         parts.append(expand(ward_tpl, {
             "AGENT_NAME": f"ward_{w}",
             "WARD":       w,
-            "EQUIPE":     equipe_atom(n, d, r),
+            "STAFF":      staff_atom(n, d, r),
         }))
 
-    # 2) health_sensor blocks — ordine di 'pazienti'
-    for (pid, ward) in pazienti:
+    # 2) health_sensor blocks - in config/patients order
+    for (pid, ward) in patients:
         parts.append(expand(sensor_tpl, {
             "AGENT_NAME": f"health_sensor_{ward}_{pid}",
             "WARD":       ward,
             "PATIENT":    pid,
         }))
 
-    # 3) hr_coordinator — blocco fisso
+    # 3) hr_coordinator - fixed block
     hrc = TEMPLATES / "hr_coordinator.block.pl"
     if hrc.exists():
-        wards_atom = "[" + ", ".join(f"ward_{w}" for (w, *_ ) in reparti) + "]"
+        wards_atom = "[" + ", ".join(f"ward_{w}" for (w, *_ ) in wards) + "]"
         parts.append(expand(template_body("hr_coordinator.block.pl"), {"WARDS": wards_atom}))
     else:
         sys.stderr.write(
-            "[generate.py] AVVISO: templates/hr_coordinator.block.pl assente -> "
-            "hr_coordinator NON incluso: il percorso di prestito fra reparti "
-            "non sara' funzionante.\n"
+            "[generate.py] WARNING: templates/hr_coordinator.block.pl missing -> "
+            "hr_coordinator NOT included: the inter-ward loan path will not work.\n"
         )
         parts.append(
             "%% ============================================================\n"
-            "%% hr_coordinator: BLOCCO MANCANTE\n"
+            "%% hr_coordinator: BLOCK MISSING\n"
             "%% ============================================================\n"
         )
 
-    # 4) values_simulator — target iniettati = TUTTI i pazienti (ordine di 'pazienti')
+    # 4) values_simulator - injected targets = ALL patients (config/patients order)
     hr_targets = "\n".join(
         f"believes(sim_hr_target({pid}, health_sensor_{ward}_{pid}))."
-        for (pid, ward) in pazienti
+        for (pid, ward) in patients
     )
     oo_targets = "\n".join(
         f"believes(sim_oo_target({pid}, health_sensor_{ward}_{pid}))."
-        for (pid, ward) in pazienti
+        for (pid, ward) in patients
     )
     parts.append(expand(sim_tpl, {"TARGETS": hr_targets + "\n" + oo_targets}))
 
-    # 5) logger — blocco fisso
+    # 5) logger - fixed block
     parts.append(template_body("logger.block.pl"))
 
     OUTPUT.write_text("\n".join(parts), encoding="utf-8")
-    print(f"[generate.py] scritto {OUTPUT.relative_to(ROOT)}: "
-          f"{len(reparti)} ward, {len(pazienti)} health_sensor, +values_simulator +logger"
-          + ("" if hrc.exists() else " (hr_coordinator MANCANTE)"))
+    print(f"[generate.py] wrote {OUTPUT.relative_to(ROOT)}: "
+          f"{len(wards)} ward, {len(patients)} health_sensor, +values_simulator +logger"
+          + ("" if hrc.exists() else " (hr_coordinator MISSING)"))
 
 
 if __name__ == "__main__":

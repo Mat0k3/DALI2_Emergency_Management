@@ -5,23 +5,23 @@ __pycache__/
 .venv/
 venv/
 
-# --- Materiale di lavoro locale (non fa parte del deliverable) ---
+# --- Local working material (not part of the deliverable) ---
 source_dali/
 *.bak
 *.bak.pl
 scratch/
 tmp/
 
-# --- Log di run (si tiene solo la baseline di riferimento) ---
+# --- Run logs (only the reference baseline is kept) ---
 *.log
 !baseline_dali2.log
 
-# --- Strumenti di sviluppo locali ---
+# --- Local development tools ---
 .claude/
 .cursor/
 .aider*
 
-# --- Sistema operativo / editor ---
+# --- OS / editor ---
 .DS_Store
 Thumbs.db
 desktop.ini

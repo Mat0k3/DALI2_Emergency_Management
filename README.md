@@ -20,8 +20,8 @@ adding a ward or a patient is one line plus one command.
 |---|---|
 | **`README.md`** (this file) | Project overview, GAIA design (Roles, Event/Action tables, Acquaintance model), diagrams, configuration, design notes |
 | **`docs/GAIA.md`** | Full GAIA v2 analysis: Environmental model, **Organizational Rules**, **Interactions model** (protocol definitions), Agent model, Services model, model→code traceability |
-| **`docs/ANATOMIA.md`** | What the code does, step by step — file by file, agent by agent |
-| **`docs/USO.md`** | Generate / start / stop / monitor / troubleshoot |
+| **`docs/ARCHITECTURE.md`** | What the code does, step by step — file by file, agent by agent |
+| **`docs/USAGE.md`** | Generate / start / stop / monitor / troubleshoot |
 | **`DALI2_FRAMEWORK.md`** | The **DALI2 framework** this project runs on (not part of this project) |
 | **`RULES.md`** | DALI2 language reference (framework documentation) |
 
@@ -34,7 +34,7 @@ Five agent **types** cooperate; the running system is generated from the configu
 | Agent type | Role(s) played | Cardinality | Generated instances (default config) |
 |---|---|---|---|
 | `values_simulator` | VitalSignGenerator | 1 | `values_simulator` |
-| `health_sensor` | HealthMonitor | 1 per patient | one per row of `config/pazienti` (7 with the default config) |
+| `health_sensor` | HealthMonitor | 1 per patient | one per row of `config/patients` (7 with the default config) |
 | `ward` | **RRTManager + HRLender** | 1 per ward | `ward_cardiology`, `ward_surgery`, `ward_icu`, `ward_pediatrics` |
 | `hr_coordinator` | HRBroker | 1 (singleton) | `hr_coordinator` |
 | `logger` | EventRecorder | 1 (singleton) | `logger` |
@@ -124,9 +124,9 @@ Full role schemas (permissions, liveness, safety responsibilities) in `docs/GAIA
 |---|---|
 | `def_urgencyA(TP,WR,PT)` | Register a new open emergency (`urgency/3`) |
 | `assign_rrtI` | Build the RRT; if internal staff is insufficient, request external HR |
-| `helper(checkRRT(RRT,Equipe,Needy))` | Compute the staff deficit for the RRT |
-| `helper(load_rrt(...))` | Subtract the RRT from the available équipe |
-| `helper(add_external_equipe(List))` | Add borrowed staff to the équipe |
+| `helper(checkRRT(RRT,Staff,Needy))` | Compute the staff deficit for the RRT |
+| `helper(load_rrt(...))` | Subtract the RRT from the available staff |
+| `helper(add_external_staff(List))` | Add borrowed staff to the ward staff |
 | `taking_charge_emergencyI` | Notify the sensor and start the emergency timer |
 | `tickI` | Decrement the emergency timer; trigger closure at zero |
 | `end_emergencyA(Patient)` | Release the RRT, notify sensor/logger, restitute borrowed staff if any |
@@ -164,7 +164,7 @@ Full table with status in `docs/GAIA.md §4`.
 
 | ID | Rule | Status |
 |---|---|---|
-| **OR-S1** | Staff conservation: every ward returns to its full équipe after each restitution | ✅ verified on the log |
+| **OR-S1** | Staff conservation: every ward returns to its full staff after each restitution | ✅ verified on the log |
 | **OR-S2** | Guaranteed restitution of borrowed staff by emergency closure | ✅ |
 | **OR-S3** | At most one RRT per patient | ✅ |
 | **OR-L1** | Coverage: every emergency is eventually taken in charge | ⚠️ probabilistic |
@@ -207,7 +207,7 @@ classDiagram
     class ward {
         +believes my_ward
         +believes my_name
-        +believes ward_equipe
+        +believes ward_staff
         +believes rrt_format
         +believes urgency
         +believes rrt_assigned
@@ -291,7 +291,7 @@ classDiagram
 
     class DataRecord {
         <<record>>
-        reparto(Name, StaffList)
+        ward(Name, StaffList)
         patient(Name, Ward)
     }
 
@@ -308,7 +308,7 @@ classDiagram
     values_simulator --> Message : sends
     ward --> Message : sends/receives
 
-    generate_py --> DataRecord : reads reparti + pazienti
+    generate_py --> DataRecord : reads wards + patients
     generate_py --> ward : generates 1 per ward
     generate_py --> health_sensor : generates 1 per patient
     generate_py --> hr_coordinator : injects known_wards
@@ -371,14 +371,14 @@ sequenceDiagram
 
 The system dimension is defined by **two files**, read by the **generator** (not by the agents):
 
-- **`config/reparti`** — `reparto(Ward, [Nurses, Doctors, Resuscitators]).`
+- **`config/wards`** — `ward(Ward, [Nurses, Doctors, Resuscitators]).`
   ```prolog
-  reparto(cardiology, [4, 2, 2]).   % capacious: typical lender
-  reparto(surgery,    [2, 1, 1]).   % exact staff for one RRT: typical requester
-  reparto(icu,        [4, 2, 2]).   % second lender: creates competition in the contest
-  reparto(pediatrics, [2, 1, 1]).   % second requester: concurrent contests
+  ward(cardiology, [4, 2, 2]).   % capacious: typical lender
+  ward(surgery,    [2, 1, 1]).   % exact staff for one RRT: typical requester
+  ward(icu,        [4, 2, 2]).   % second lender: creates competition in the contest
+  ward(pediatrics, [2, 1, 1]).   % second requester: concurrent contests
   ```
-- **`config/pazienti`** — `patient(Patient, Ward).`
+- **`config/patients`** — `patient(Patient, Ward).`
   ```prolog
   patient(p1, cardiology).   patient(p3, cardiology).
   patient(p2, surgery).      patient(p5, surgery).
@@ -391,14 +391,14 @@ The RRT is fixed at `['Nurses'-2, 'Doctors'-1, 'Resuscitators'-1]` for every eme
 ### Templates → generator → single file
 
 ```
-config/reparti  ---+
-config/pazienti ---+---> generate.py ---> examples/emergency_hospital.pl
+config/wards    ---+
+config/patients ---+---> generate.py ---> examples/emergency_hospital.pl
 templates/*.pl  ---+                      (all agents in one file; 14 with the default config)
 ```
 
 | Template | Placeholders |
 |---|---|
-| `templates/ward.template.pl` | `{{AGENT_NAME}}`, `{{WARD}}`, `{{EQUIPE}}` |
+| `templates/ward.template.pl` | `{{AGENT_NAME}}`, `{{WARD}}`, `{{STAFF}}` |
 | `templates/health_sensor.template.pl` | `{{AGENT_NAME}}`, `{{WARD}}`, `{{PATIENT}}` |
 | `templates/hr_coordinator.block.pl` | `{{WARDS}}` |
 | `templates/values_simulator.template.pl` | `{{TARGETS}}` |
@@ -424,7 +424,7 @@ AGENT_FILE=examples/emergency_hospital.pl docker compose up --build
 ```
 
 Web UI: <http://localhost:8080> — dashboard, log viewer, message sender, agent inspector.
-Stop with `docker compose down`. Full details in `docs/USO.md`.
+Stop with `docker compose down`. Full details in `docs/USAGE.md`.
 
 ### Test / reproduce the reference run
 
@@ -444,7 +444,7 @@ docker compose logs > run.log
 python scripts/compare_metrics.py baseline_dali2.log run.log         # side-by-side with the reference
 
 # 4. inject a message by hand (Web UI "message sender"), e.g. shutdown to an agent
-#    or force a scenario by editing config/reparti and re-running generate.py (see docs/USO.md §8)
+#    or force a scenario by editing config/wards and re-running generate.py (see docs/USAGE.md §8)
 ```
 
 A healthy run shows, in the log: `New urgency` → `RRT regularly assigned` → `taking_charge_emergency`
@@ -496,7 +496,7 @@ the broker awards to the best bidder with `accept_proposal` and rejects the othe
 ## 6. Design notes and known limitations
 
 **State is held as beliefs.** Because `assert_belief` appends without deduplicating, every belief
-that represents a **single mutable structure** (`ward_equipe`, `external_hr_request`, `lended_hr`,
+that represents a **single mutable structure** (`ward_staff`, `external_hr_request`, `lended_hr`,
 `hr_requests`) is always written as `retract_belief` immediately followed by `assert_belief`.
 Skipping the retract would leave two beliefs, and `believes/1` would return the stale one — a
 silent corruption. Set-like beliefs (`urgency/3`, `emergency_timer/2`, `to_send/3`) are exempt:
@@ -525,24 +525,24 @@ python scripts/compare_metrics.py baseline_dali2.log                  # one log
 python scripts/compare_metrics.py baseline_dali2.log new_run.log      # side-by-side
 ```
 
-Reference run — `baseline_dali2.log`, 14.5 minutes, default configuration (4 wards, 7 patients,
+Reference run — `baseline_dali2.log`, 15.6 minutes, default configuration (4 wards, 7 patients,
 14 agents):
 
 ```
-  run duration                 872s (14.5 min)
-  emergencies opened / closed  132 / 132
-  (a) latency INTERNAL         0.0s mean  (n=120)    [at the 1s resolution floor]
-  (a) latency with LOAN        4.1s mean  (n=12)
-  (c) completed loan cycles    12  (lended=12, restit=12)
-      explicit refusals        2
-      contract net cfp/bids/awards   12 / 34 / 12
+  run duration                 934s (15.6 min)
+  emergencies opened / closed  144 / 144
+  (a) latency INTERNAL         0.0s mean  (n=134)    [at the 1s resolution floor]
+  (a) latency with LOAN        4.0s mean  (n=10)
+  (c) completed loan cycles    10  (lended=10, restit=10)
+      explicit refusals        1
+      contract net cfp/bids/awards   10 / 29 / 10
   (b) conservation OR-S1       OK  (all four wards return to baseline)
   (d) stuck in waiting_hr      0
-  (e) emergency mix            high_hr=43 (32%)  low_o2=91 (68%)
+  (e) emergency mix            high_hr=42 (28%)  low_o2=106 (72%)
 ```
 
 > With four wards each contest collects bids from **all** potential lenders in a single round
-> (34 bids over 12 contests) and awards to the least-impacted one: the cost function genuinely
+> (29 bids over 10 contests) and awards to the least-impacted one: the cost function genuinely
 > decides. Because the solicitation is a broadcast, the number of rounds does not grow with the
 > number of wards — the structural advantage of the Contract Net over sequential forwarding.
 
