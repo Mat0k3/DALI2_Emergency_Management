@@ -553,8 +553,8 @@ Reference run — `baseline_dali2.log`, 15.6 minutes, default configuration (4 w
 No local SWI-Prolog or Redis installation is needed — Docker Compose starts everything.
 
 ```sh
-git clone https://github.com/Mat0k3/DALI2_Emergency_project.git
-cd <repo>
+git clone https://github.com/Mat0k3/DALI2_Emergency_dispatch.git
+cd DALI2_Emergency_dispatch
 
 python generate.py
 AGENT_FILE=examples/emergency_hospital.pl docker compose up --build
