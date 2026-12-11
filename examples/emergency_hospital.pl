@@ -588,7 +588,7 @@ helper(make_healthsensor_name(Patient, SensorName)) :-
 %% --- Beliefs injected by the generator + constants (same for every ward) ---
 believes(my_ward(icu)).                                         % placeholder icu
 believes(my_name(ward_icu)).                                   % placeholder ward_icu (routing)
-believes(ward_staff(['Nurses'-4,'Doctors'-2,'Resuscitators'-2])).                                   % placeholder ['Nurses'-4,'Doctors'-2,'Resuscitators'-2]
+believes(ward_staff(['Nurses'-4,'Doctors'-2,'Resuscitators'-1])).                                   % placeholder ['Nurses'-4,'Doctors'-2,'Resuscitators'-1]
 believes(rrt_format(['Nurses'-2,'Doctors'-1,'Resuscitators'-1])).
 believes(external_hr_request([])).
 believes(lended_hr([])).
@@ -877,7 +877,7 @@ helper(make_healthsensor_name(Patient, SensorName)) :-
 %% --- Beliefs injected by the generator + constants (same for every ward) ---
 believes(my_ward(pediatrics)).                                         % placeholder pediatrics
 believes(my_name(ward_pediatrics)).                                   % placeholder ward_pediatrics (routing)
-believes(ward_staff(['Nurses'-2,'Doctors'-1,'Resuscitators'-1])).                                   % placeholder ['Nurses'-2,'Doctors'-1,'Resuscitators'-1]
+believes(ward_staff(['Nurses'-2,'Doctors'-1,'Resuscitators'-2])).                                   % placeholder ['Nurses'-2,'Doctors'-1,'Resuscitators'-2]
 believes(rrt_format(['Nurses'-2,'Doctors'-1,'Resuscitators'-1])).
 believes(external_hr_request([])).
 believes(lended_hr([])).
